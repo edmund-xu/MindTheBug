@@ -17,19 +17,14 @@ const client = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY,
 });
 
-// --------------------------------------------------
-// Middleware
-// --------------------------------------------------
-
 app.use(cors());
 app.use(express.json({ limit: "100kb" }));
 
-// --------------------------------------------------
-// Helpers
-// --------------------------------------------------
-
-type Understanding = "correct" | "partial" | "incorrect";
 type Confidence = "high" | "medium" | "low";
+
+// --------------------------------------------------
+// Validation helpers
+// --------------------------------------------------
 
 function isNonEmptyString(
   value: unknown
@@ -50,32 +45,38 @@ function isValidString(
   );
 }
 
+// --------------------------------------------------
+// OpenAI helper
+// --------------------------------------------------
+
 async function askAI(
   systemPrompt: string,
   payload: unknown
 ): Promise<Record<string, unknown>> {
-  const response = await client.chat.completions.create({
-    model: "gpt-4.1-mini",
+  const response =
+    await client.chat.completions.create({
+      model: "gpt-4.1-mini",
 
-    messages: [
-      {
-        role: "system",
-        content: systemPrompt,
+      messages: [
+        {
+          role: "system",
+          content: systemPrompt,
+        },
+        {
+          role: "user",
+          content: JSON.stringify(payload),
+        },
+      ],
+
+      response_format: {
+        type: "json_object",
       },
-      {
-        role: "user",
-        content: JSON.stringify(payload),
-      },
-    ],
 
-    response_format: {
-      type: "json_object",
-    },
+      temperature: 0.3,
+    });
 
-    temperature: 0.3,
-  });
-
-  const content = response.choices[0]?.message?.content;
+  const content =
+    response.choices[0]?.message?.content;
 
   if (!content) {
     throw new Error("Empty AI response");
@@ -118,10 +119,8 @@ app.get("/api/health", (_req, res) => {
 });
 
 // --------------------------------------------------
-// Feature 1: Misconception debugging
-// POST /api/analyze
+// Debugging analysis
 // --------------------------------------------------
-
 
 app.post("/api/analyze", async (req, res) => {
   try {
@@ -132,8 +131,10 @@ app.post("/api/analyze", async (req, res) => {
       !isValidString(output, 20000)
     ) {
       res.status(400).json({
-        error: "Valid code and execution output are required",
+        error:
+          "Valid code and execution output are required",
       });
+
       return;
     }
 
@@ -152,7 +153,9 @@ app.post("/api/analyze", async (req, res) => {
       !isNonEmptyString(result.guidingQuestion) ||
       !isNonEmptyString(result.question)
     ) {
-      throw new Error("Invalid misconception response");
+      throw new Error(
+        "Invalid misconception response"
+      );
     }
 
     const confidence: Confidence =
@@ -172,8 +175,6 @@ app.post("/api/analyze", async (req, res) => {
         ? result.alternativeExplanation
         : null;
 
-    // Validate the worked example.
-
     let workedExample: {
       code: string;
       steps: string[];
@@ -185,10 +186,11 @@ app.post("/api/analyze", async (req, res) => {
       result.workedExample !== null &&
       !Array.isArray(result.workedExample)
     ) {
-      const example = result.workedExample as Record<
-        string,
-        unknown
-      >;
+      const example =
+        result.workedExample as Record<
+          string,
+          unknown
+        >;
 
       const steps = Array.isArray(example.steps)
         ? example.steps
@@ -229,24 +231,25 @@ app.post("/api/analyze", async (req, res) => {
   }
 });
 
-
 // --------------------------------------------------
-// Shared adaptive tutoring
-// POST /api/evaluate
+// Understanding evaluation
 // --------------------------------------------------
 
 app.post("/api/evaluate", async (req, res) => {
   try {
-    const { code, question, answer } = req.body ?? {};
+    const { code, question, answer } =
+      req.body ?? {};
 
     if (
-      !isValidString(code, 20000) ||
-      !isValidString(question, 2000) ||
+      !isValidString(code, 50000) ||
+      !isValidString(question, 5000) ||
       !isValidString(answer, 10000)
     ) {
       res.status(400).json({
-        error: "Valid code, question, and answer are required",
+        error:
+          "Valid code, question, and answer are required",
       });
+
       return;
     }
 
@@ -259,19 +262,33 @@ app.post("/api/evaluate", async (req, res) => {
       }
     );
 
+    const understanding = result.understanding;
+
     if (
-      !isNonEmptyString(result.feedback) ||
-      !(
-        result.understanding === "correct" ||
-        result.understanding === "partial" ||
-        result.understanding === "incorrect"
-      )
+      understanding !== "correct" &&
+      understanding !== "partial" &&
+      understanding !== "incorrect"
     ) {
-      throw new Error("Invalid evaluation response");
+      throw new Error(
+        "Invalid understanding classification"
+      );
     }
 
-    const understanding =
-      result.understanding as Understanding;
+    if (!isNonEmptyString(result.feedback)) {
+      throw new Error(
+        "Invalid evaluation feedback"
+      );
+    }
+
+    const whatYouUnderstood =
+      isNonEmptyString(result.whatYouUnderstood)
+        ? result.whatYouUnderstood
+        : null;
+
+    const whatToImprove =
+      isNonEmptyString(result.whatToImprove)
+        ? result.whatToImprove
+        : null;
 
     const hint =
       typeof result.hint === "string"
@@ -279,15 +296,39 @@ app.post("/api/evaluate", async (req, res) => {
         : "";
 
     const followUpQuestion =
-      understanding === "correct"
-        ? null
-        : isNonEmptyString(result.followUpQuestion)
-          ? result.followUpQuestion
-          : null;
+      isNonEmptyString(result.followUpQuestion)
+        ? result.followUpQuestion
+        : null;
+
+    if (understanding === "correct") {
+      res.json({
+        understanding,
+        feedback: result.feedback,
+        whatYouUnderstood:
+          whatYouUnderstood ?? result.feedback,
+        whatToImprove: null,
+        hint: "",
+        followUpQuestion: null,
+      });
+
+      return;
+    }
+
+    if (
+      !whatToImprove ||
+      !hint.trim() ||
+      !followUpQuestion
+    ) {
+      throw new Error(
+        "Incomplete adaptive evaluation response"
+      );
+    }
 
     res.json({
       understanding,
       feedback: result.feedback,
+      whatYouUnderstood,
+      whatToImprove,
       hint,
       followUpQuestion,
     });
@@ -301,23 +342,25 @@ app.post("/api/evaluate", async (req, res) => {
 });
 
 // --------------------------------------------------
-// Feature 4: Code insertion understanding check
-// POST /api/insertion-question
+// Code insertion understanding question
 // --------------------------------------------------
 
 app.post(
   "/api/insertion-question",
   async (req, res) => {
     try {
-      const { insertedCode, fullCode } = req.body ?? {};
+      const { insertedCode, fullCode } =
+        req.body ?? {};
 
       if (
         !isValidString(insertedCode, 20000) ||
         !isValidString(fullCode, 50000)
       ) {
         res.status(400).json({
-          error: "Valid inserted code and full code are required",
+          error:
+            "Valid inserted code and full code are required",
         });
+
         return;
       }
 
@@ -349,8 +392,7 @@ app.post(
 );
 
 // --------------------------------------------------
-// Optional conceptual hints
-// POST /api/hint
+// Optional conceptual hint
 // --------------------------------------------------
 
 app.post("/api/hint", async (req, res) => {
@@ -362,8 +404,10 @@ app.post("/api/hint", async (req, res) => {
       !isValidString(question, 2000)
     ) {
       res.status(400).json({
-        error: "Valid code and question are required",
+        error:
+          "Valid code and question are required",
       });
+
       return;
     }
 

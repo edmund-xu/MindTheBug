@@ -15,131 +15,153 @@ export type AIAnalysis = {
   reasoning: string;
   alternativeExplanation: string | null;
 };
-  
-  export type AIEvaluation = {
-    understanding: "correct" | "partial" | "incorrect";
-    feedback: string;
-    hint: string;
-    followUpQuestion: string | null;
-  };
-  
-  // --------------------------------------------------
-  // Shared API helper
-  // --------------------------------------------------
-  
-  async function postJSON<T>(
-    endpoint: string,
-    payload: unknown
-  ): Promise<T> {
-    const response = await fetch(endpoint, {
-      method: "POST",
-  
-      headers: {
-        "Content-Type": "application/json",
-      },
-  
-      body: JSON.stringify(payload),
-    });
-  
-    if (!response.ok) {
-      let message = `Request failed (${response.status})`;
-  
-      try {
-        const data: { error?: string } =
-          await response.json();
-  
-        if (data.error) {
-          message = data.error;
-        }
-      } catch {
-        // Use the HTTP status message if no JSON is returned.
+
+export type AIEvaluation = {
+  understanding:
+    | "correct"
+    | "partial"
+    | "incorrect";
+
+  feedback: string;
+
+  whatYouUnderstood: string | null;
+
+  whatToImprove: string | null;
+
+  hint: string;
+
+  followUpQuestion: string | null;
+};
+
+// --------------------------------------------------
+// Shared API request helper
+// --------------------------------------------------
+
+async function postJSON<T>(
+  endpoint: string,
+  payload: unknown
+): Promise<T> {
+  const response = await fetch(endpoint, {
+    method: "POST",
+
+    headers: {
+      "Content-Type": "application/json",
+    },
+
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    let message =
+      `Request failed (${response.status})`;
+
+    try {
+      const data: { error?: string } =
+        await response.json();
+
+      if (data.error) {
+        message = data.error;
       }
-  
-      throw new Error(message);
+    } catch {
+      // Preserve the default error message.
     }
-  
-    return (await response.json()) as T;
+
+    throw new Error(message);
   }
-  
-  // --------------------------------------------------
-  // Feature 1: Misconception debugging
-  // --------------------------------------------------
-  
-  export async function analyzeCode(
-    code: string,
-    output: string
-  ): Promise<AIAnalysis> {
-    return postJSON<AIAnalysis>("/api/analyze", {
+
+  return (await response.json()) as T;
+}
+
+// --------------------------------------------------
+// Analyze Python errors
+// --------------------------------------------------
+
+export async function analyzeCode(
+  code: string,
+  output: string
+): Promise<AIAnalysis> {
+  return postJSON<AIAnalysis>(
+    "/api/analyze",
+    {
       code,
       output,
-    });
-  }
-  
-  // --------------------------------------------------
-  // Shared adaptive tutoring
-  // --------------------------------------------------
-  
-  export async function evaluateAnswer(
-    code: string,
-    question: string,
-    answer: string
-  ): Promise<AIEvaluation> {
-    return postJSON<AIEvaluation>("/api/evaluate", {
+    }
+  );
+}
+
+// --------------------------------------------------
+// Evaluate student understanding
+// --------------------------------------------------
+
+export async function evaluateAnswer(
+  code: string,
+  question: string,
+  answer: string
+): Promise<AIEvaluation> {
+  return postJSON<AIEvaluation>(
+    "/api/evaluate",
+    {
       code,
       question,
       answer,
-    });
-  }
-  
-  // --------------------------------------------------
-  // Feature 4: Code insertion understanding check
-  // --------------------------------------------------
-  
-  export async function generateInsertionQuestion(
-    insertedCode: string,
-    fullCode: string
-  ): Promise<string> {
-    const result = await postJSON<{ question: string }>(
-      "/api/insertion-question",
-      {
-        insertedCode,
-        fullCode,
-      }
-    );
-  
-    if (
-      typeof result.question !== "string" ||
-      !result.question.trim()
-    ) {
-      throw new Error("Invalid question response");
     }
-  
-    return result.question;
-  }
-  
-  // --------------------------------------------------
-  // Optional conceptual hint
-  // --------------------------------------------------
-  
-  export async function requestHint(
-    code: string,
-    question: string
-  ): Promise<string> {
-    const result = await postJSON<{ hint: string }>(
-      "/api/hint",
-      {
-        code,
-        question,
-      }
-    );
-  
-    if (
-      typeof result.hint !== "string" ||
-      !result.hint.trim()
-    ) {
-      throw new Error("Invalid hint response");
+  );
+}
+
+// --------------------------------------------------
+// Generate code insertion question
+// --------------------------------------------------
+
+export async function generateInsertionQuestion(
+  insertedCode: string,
+  fullCode: string
+): Promise<string> {
+  const result = await postJSON<{
+    question: string;
+  }>(
+    "/api/insertion-question",
+    {
+      insertedCode,
+      fullCode,
     }
-  
-    return result.hint;
+  );
+
+  if (
+    typeof result.question !== "string" ||
+    !result.question.trim()
+  ) {
+    throw new Error(
+      "Invalid question response"
+    );
   }
-  
+
+  return result.question;
+}
+
+// --------------------------------------------------
+// Request optional conceptual hint
+// --------------------------------------------------
+
+export async function requestHint(
+  code: string,
+  question: string
+): Promise<string> {
+  const result = await postJSON<{
+    hint: string;
+  }>(
+    "/api/hint",
+    {
+      code,
+      question,
+    }
+  );
+
+  if (
+    typeof result.hint !== "string" ||
+    !result.hint.trim()
+  ) {
+    throw new Error("Invalid hint response");
+  }
+
+  return result.hint;
+}
