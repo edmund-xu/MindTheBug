@@ -122,6 +122,7 @@ app.get("/api/health", (_req, res) => {
 // POST /api/analyze
 // --------------------------------------------------
 
+
 app.post("/api/analyze", async (req, res) => {
   try {
     const { code, output } = req.body ?? {};
@@ -147,6 +148,8 @@ app.post("/api/analyze", async (req, res) => {
     if (
       !isNonEmptyString(result.title) ||
       !isNonEmptyString(result.explanation) ||
+      !isNonEmptyString(result.concept) ||
+      !isNonEmptyString(result.guidingQuestion) ||
       !isNonEmptyString(result.question)
     ) {
       throw new Error("Invalid misconception response");
@@ -169,9 +172,49 @@ app.post("/api/analyze", async (req, res) => {
         ? result.alternativeExplanation
         : null;
 
+    // Validate the worked example.
+
+    let workedExample: {
+      code: string;
+      steps: string[];
+      takeaway: string;
+    } | null = null;
+
+    if (
+      typeof result.workedExample === "object" &&
+      result.workedExample !== null &&
+      !Array.isArray(result.workedExample)
+    ) {
+      const example = result.workedExample as Record<
+        string,
+        unknown
+      >;
+
+      const steps = Array.isArray(example.steps)
+        ? example.steps
+            .filter(isNonEmptyString)
+            .slice(0, 5)
+        : [];
+
+      if (
+        isNonEmptyString(example.code) &&
+        steps.length >= 2 &&
+        isNonEmptyString(example.takeaway)
+      ) {
+        workedExample = {
+          code: example.code,
+          steps,
+          takeaway: example.takeaway,
+        };
+      }
+    }
+
     res.json({
       title: result.title,
       explanation: result.explanation,
+      concept: result.concept,
+      workedExample,
+      guidingQuestion: result.guidingQuestion,
       question: result.question,
       confidence,
       reasoning,
@@ -185,6 +228,7 @@ app.post("/api/analyze", async (req, res) => {
     );
   }
 });
+
 
 // --------------------------------------------------
 // Shared adaptive tutoring

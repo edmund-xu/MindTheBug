@@ -1,3 +1,4 @@
+
 import { useEffect, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
 import type { editor as MonacoEditor } from "monaco-editor";
@@ -304,7 +305,7 @@ function App() {
     const pythonError =
       extractPythonError(result.output);
 
-    // Ignore outdated results for assistance purposes.
+    // Ignore outdated execution results for assistance.
 
     if (executedCode !== latestCodeRef.current) {
       return;
@@ -348,8 +349,6 @@ function App() {
         count: 1,
       };
 
-      // Remove offers for unrelated errors.
-
       updatePendingDebug(null);
 
       if (
@@ -384,8 +383,7 @@ function App() {
       return;
     }
 
-    // Preserve the deferred state if the same error
-    // already has a pending offer.
+    // Preserve deferred state for the same error.
 
     if (
       pendingDebugRef.current?.signature !== signature
@@ -506,7 +504,7 @@ function App() {
   // --------------------------------------------------
 
   function runCode() {
-    // Running code is independent of AI assistance.
+    // Python execution is independent of AI assistance.
 
     if (isRunningRef.current) {
       return;
@@ -740,8 +738,7 @@ function App() {
 
         const fullCode = model.getValue();
 
-        // Do not interrupt existing tutoring or
-        // debugging assistance.
+        // Preserve existing tutoring and debugging.
 
         setPendingInsertion({
           insertedCode,
@@ -1207,13 +1204,50 @@ function App() {
             </div>
           )}
 
-          {/* Debugging explanation */}
+          {/* --------------------------------------
+              Part 13: Improved debugging hints
+          -------------------------------------- */}
 
           {analysis && (
-            <div className="coach-content">
+            <div className="coach-content debugging-hint">
+
+              {/* Header and confidence */}
+
+              <div className="debugging-hint-header">
+                <span className="debugging-label">
+                  Debugging Hint
+                </span>
+
+                <span
+                  className={`confidence-indicator ${analysis.confidence}`}
+                >
+                  {analysis.confidence
+                    .charAt(0)
+                    .toUpperCase() +
+                    analysis.confidence.slice(1)}{" "}
+                  confidence
+                </span>
+              </div>
+
               <h4>{analysis.title}</h4>
 
-              <p>{analysis.explanation}</p>
+              {/* Concise explanation */}
+
+              <p className="debugging-explanation">
+                {analysis.explanation}
+              </p>
+
+              {/* Underlying programming concept */}
+
+              <div className="concept-tag">
+                <span>Concept:</span>
+
+                <strong>
+                  {analysis.concept}
+                </strong>
+              </div>
+
+              {/* Earlier code snapshot */}
 
               {tutoringCodeRef.current !== code && (
                 <p className="snapshot-note">
@@ -1222,36 +1256,138 @@ function App() {
                 </p>
               )}
 
-              <p>
-                <strong>AI Confidence:</strong>{" "}
-                {analysis.confidence}
-              </p>
+              {/* Expandable worked example */}
 
-              <details>
-                <summary>
-                  Why was this suggested?
-                </summary>
+              {analysis.workedExample && (
+                <details className="worked-example">
+                  <summary>
+                    View Worked Example
+                  </summary>
 
-                <p>{analysis.reasoning}</p>
-
-                {analysis.alternativeExplanation && (
-                  <>
-                    <strong>
-                      Alternative explanation:
-                    </strong>
-
-                    <p>
-                      {analysis.alternativeExplanation}
+                  <div className="worked-example-content">
+                    <p className="example-introduction">
+                      Consider this smaller example:
                     </p>
-                  </>
-                )}
+
+                    <pre className="example-code">
+                      <code>
+                        {analysis.workedExample.code}
+                      </code>
+                    </pre>
+
+                    <h5>
+                      Step-by-step explanation
+                    </h5>
+
+                    <ol className="example-steps">
+                      {analysis.workedExample.steps.map(
+                        (step, index) => (
+                          <li key={index}>
+                            {step}
+                          </li>
+                        )
+                      )}
+                    </ol>
+
+                    <div className="example-takeaway">
+                      <strong>
+                        Key takeaway
+                      </strong>
+
+                      <p>
+                        {
+                          analysis.workedExample
+                            .takeaway
+                        }
+                      </p>
+                    </div>
+                  </div>
+                </details>
+              )}
+
+              {/* Guiding question */}
+
+              <div className="guiding-question">
+                <strong>
+                  Think About This
+                </strong>
 
                 <p>
-                  This is a possible misconception,
-                  not proof that you misunderstand
-                  the concept.
+                  {analysis.guidingQuestion}
                 </p>
+              </div>
+
+              {/* AI transparency */}
+
+              <details className="debugging-transparency">
+                <summary>
+                  Why was this hint suggested?
+                </summary>
+
+                <div className="transparency-content">
+
+                  <h5>
+                    Why assistance appeared
+                  </h5>
+
+                  <p>
+                    The system detected repeated
+                    related Python errors, and
+                    you chose to view a
+                    debugging hint.
+                  </p>
+
+                  <h5>
+                    Evidence from your code
+                  </h5>
+
+                  <p>
+                    {analysis.reasoning}
+                  </p>
+
+                  <h5>
+                    AI confidence
+                  </h5>
+
+                  <p>
+                    {analysis.confidence
+                      .charAt(0)
+                      .toUpperCase() +
+                      analysis.confidence.slice(1)}
+                  </p>
+
+                  <p className="confidence-description">
+                    This is a qualitative AI
+                    assessment of the available
+                    evidence, not a measured
+                    probability.
+                  </p>
+
+                  {analysis.alternativeExplanation && (
+                    <>
+                      <h5>
+                        Alternative explanation
+                      </h5>
+
+                      <p>
+                        {
+                          analysis
+                            .alternativeExplanation
+                        }
+                      </p>
+                    </>
+                  )}
+
+                  <div className="uncertainty-note">
+                    This is a possible misconception,
+                    not proof that you misunderstand
+                    the concept. The AI suggestion
+                    may be incorrect.
+                  </div>
+                </div>
               </details>
+
+              {/* Optional understanding check */}
 
               {!tutoringSource && (
                 <div className="insertion-actions">
@@ -1450,7 +1586,9 @@ function App() {
                         Understanding Check:
                       </strong>
 
-                      <p>{currentQuestion}</p>
+                      <p>
+                        {currentQuestion}
+                      </p>
                     </div>
 
                     <textarea
@@ -1506,13 +1644,19 @@ function App() {
                           {evaluation.understanding}
                         </strong>
 
-                        <p>{evaluation.feedback}</p>
+                        <p>
+                          {evaluation.feedback}
+                        </p>
 
                         {evaluation.hint && (
                           <>
-                            <strong>Hint:</strong>
+                            <strong>
+                              Hint:
+                            </strong>
 
-                            <p>{evaluation.hint}</p>
+                            <p>
+                              {evaluation.hint}
+                            </p>
                           </>
                         )}
 
@@ -1524,7 +1668,7 @@ function App() {
                             >
                               Try Another Question
                             </button>
-                          )}
+                        )}
                       </div>
                     )}
                   </>
@@ -1544,7 +1688,9 @@ function App() {
                     </p>
 
                     {evaluation && (
-                      <p>{evaluation.feedback}</p>
+                      <p>
+                        {evaluation.feedback}
+                      </p>
                     )}
 
                     <button
@@ -1559,7 +1705,9 @@ function App() {
 
                 {tutoringStatus === "skipped" && (
                   <div className="tutoring-complete">
-                    <h4>Tutoring Skipped</h4>
+                    <h4>
+                      Tutoring Skipped
+                    </h4>
 
                     <p>
                       You can continue coding.
@@ -1596,7 +1744,9 @@ function App() {
                           Final Feedback:
                         </strong>
 
-                        <p>{evaluation.feedback}</p>
+                        <p>
+                          {evaluation.feedback}
+                        </p>
 
                         {evaluation.hint && (
                           <>
@@ -1604,7 +1754,9 @@ function App() {
                               Conceptual Hint:
                             </strong>
 
-                            <p>{evaluation.hint}</p>
+                            <p>
+                              {evaluation.hint}
+                            </p>
                           </>
                         )}
                       </>
@@ -1624,7 +1776,9 @@ function App() {
 
           {error && (
             <div className="assistance-error">
-              <p role="alert">{error}</p>
+              <p role="alert">
+                {error}
+              </p>
 
               <button
                 className="skip-button"

@@ -547,3 +547,257 @@ pre {
   outline: 2px solid #2563eb;
   outline-offset: 3px;
 }
+
+
+/* --------------------------------------------------
+   Part 13: Improved debugging hints
+-------------------------------------------------- */
+
+.debugging-hint {
+  padding: 18px;
+  margin-top: 16px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+
+.debugging-hint-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.debugging-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #92400e;
+  background: #fef3c7;
+  padding: 5px 9px;
+  border-radius: 5px;
+}
+
+.debugging-hint h4 {
+  font-size: 20px;
+  color: #1e293b;
+  margin: 0 0 12px;
+}
+
+.debugging-explanation {
+  font-size: 15px;
+  color: #334155;
+  line-height: 1.65;
+  margin: 0 0 14px;
+}
+
+/* Confidence indicator */
+
+.confidence-indicator {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.confidence-indicator.low {
+  background: #fffbeb;
+  color: #92400e;
+}
+
+/* Underlying programming concept */
+
+.concept-tag {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 9px 12px;
+  margin-bottom: 16px;
+  background: #f1f5f9;
+  border-radius: 6px;
+  font-size: 13px;
+  color: #475569;
+}
+
+.concept-tag strong {
+  color: #1e293b;
+}
+
+/* Expandable worked example */
+
+.worked-example {
+  margin: 16px 0;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  background: #f8fafc;
+  overflow: hidden;
+}
+
+.worked-example summary {
+  cursor: pointer;
+  padding: 13px 14px;
+  font-weight: 600;
+  font-size: 14px;
+  color: #1d4ed8;
+}
+
+.worked-example summary:hover {
+  background: #eff6ff;
+}
+
+.worked-example[open] summary {
+  border-bottom: 1px solid #bfdbfe;
+}
+
+.worked-example-content {
+  padding: 14px;
+}
+
+.example-introduction {
+  font-size: 13px;
+  color: #475569;
+  margin: 0 0 12px;
+}
+
+/* Python example */
+
+.example-code {
+  background: #1e293b;
+  color: #e2e8f0;
+  padding: 14px;
+  border-radius: 6px;
+  font-family: monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: auto;
+  margin: 0 0 16px;
+}
+
+.worked-example h5 {
+  color: #334155;
+  font-size: 14px;
+  margin: 12px 0;
+}
+
+/* Worked example steps */
+
+.example-steps {
+  padding-left: 24px;
+  margin: 12px 0;
+}
+
+.example-steps li {
+  padding-left: 4px;
+  margin-bottom: 10px;
+  color: #334155;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.example-steps li::marker {
+  color: #2563eb;
+  font-weight: 600;
+}
+
+/* Concept takeaway */
+
+.example-takeaway {
+  padding: 12px;
+  margin-top: 16px;
+  background: #eff6ff;
+  border-left: 3px solid #3b82f6;
+  border-radius: 5px;
+  color: #1e40af;
+}
+
+.example-takeaway strong {
+  font-size: 13px;
+}
+
+.example-takeaway p {
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 6px 0 0;
+}
+
+/* Guiding question */
+
+.guiding-question {
+  padding: 14px;
+  margin: 16px 0;
+  background: #fffbeb;
+  border-left: 3px solid #d97706;
+  border-radius: 6px;
+  color: #78350f;
+}
+
+.guiding-question strong {
+  font-size: 13px;
+}
+
+.guiding-question p {
+  margin: 8px 0 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+/* AI transparency */
+
+.debugging-transparency {
+  margin: 16px 0;
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+  background: #f8fafc;
+}
+
+.debugging-transparency summary {
+  padding: 12px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.transparency-content {
+  padding: 0 12px 12px;
+}
+
+.transparency-content h5 {
+  font-size: 13px;
+  color: #334155;
+  margin: 14px 0 6px;
+}
+
+.transparency-content p {
+  font-size: 13px;
+  color: #475569;
+  line-height: 1.6;
+  margin: 6px 0;
+}
+
+.confidence-description {
+  font-size: 12px !important;
+  color: #64748b !important;
+}
+
+.uncertainty-note {
+  margin-top: 14px;
+  padding: 10px;
+  background: #f1f5f9;
+  border-radius: 5px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #64748b;
+}
+
+.worked-example summary:focus-visible,
+.debugging-transparency summary:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: -3px;
+}

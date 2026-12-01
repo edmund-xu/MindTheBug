@@ -1,11 +1,20 @@
+export type WorkedExample = {
+  code: string;
+  steps: string[];
+  takeaway: string;
+};
+
 export type AIAnalysis = {
-    title: string;
-    explanation: string;
-    question: string;
-    confidence: "high" | "medium" | "low";
-    reasoning: string;
-    alternativeExplanation: string | null;
-  };
+  title: string;
+  explanation: string;
+  concept: string;
+  workedExample: WorkedExample | null;
+  guidingQuestion: string;
+  question: string;
+  confidence: "high" | "medium" | "low";
+  reasoning: string;
+  alternativeExplanation: string | null;
+};
   
   export type AIEvaluation = {
     understanding: "correct" | "partial" | "incorrect";
