@@ -1,4 +1,3 @@
-
 import { useEffect, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
 import type { editor as MonacoEditor } from "monaco-editor";
@@ -28,7 +27,9 @@ for i in range(3):
 
 const MAX_QUESTIONS = 3;
 const MIN_INSERTED_LINES = 5;
+const REPEATED_ERROR_THRESHOLD = 2;
 const EXECUTION_TIMEOUT_MS = 10000;
+const ASSISTANCE_COOLDOWN_MS = 30000;
 
 // --------------------------------------------------
 // Types
@@ -52,14 +53,55 @@ type PendingInsertion = {
   fullCode: string;
 };
 
-type PasteEvent = {
-  range: {
-    startLineNumber: number;
-    startColumn: number;
-    endLineNumber: number;
-    endColumn: number;
-  };
+type PendingDebug = {
+  code: string;
+  output: string;
+  errorType: string;
+  occurrences: number;
+  signature: string;
 };
+
+type ErrorHistory = {
+  signature: string;
+  count: number;
+};
+
+// --------------------------------------------------
+// Error detection helpers
+// --------------------------------------------------
+
+function extractPythonError(output: string) {
+  const lines = output.trim().split(/\r?\n/).reverse();
+
+  for (const line of lines) {
+    const match = line.trim().match(
+      /^([A-Za-z_][\w.]*(?:Error|Exception)|KeyboardInterrupt|SystemExit)(?::\s*(.*))?$/
+    );
+
+    if (match) {
+      return {
+        type: match[1],
+        message: match[2] ?? "",
+      };
+    }
+  }
+
+  return null;
+}
+
+function getErrorSignature(
+  errorType: string,
+  message: string
+) {
+  const normalizedMessage = message
+    .toLowerCase()
+    .replace(/'[^']*'/g, "'value'")
+    .replace(/"[^"]*"/g, '"value"')
+    .replace(/\b\d+\b/g, "#")
+    .trim();
+
+  return `${errorType}:${normalizedMessage}`;
+}
 
 // --------------------------------------------------
 // App
@@ -67,49 +109,66 @@ type PasteEvent = {
 
 function App() {
   // Python editor
+
   const [code, setCode] = useState(starterCode);
   const [output, setOutput] = useState("");
   const [isRunning, setIsRunning] = useState(false);
 
-  // Misconception debugging
+  // Debugging assistance
+
   const [analysis, setAnalysis] =
     useState<AIAnalysis | null>(null);
 
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isAnalyzing, setIsAnalyzing] =
+    useState(false);
 
-  // Code insertion detection
+  const [pendingDebug, setPendingDebug] =
+    useState<PendingDebug | null>(null);
+
+  const [debugDeferred, setDebugDeferred] =
+    useState(false);
+
+  // Insertion assistance
+
   const [pendingInsertion, setPendingInsertion] =
     useState<PendingInsertion | null>(null);
+
+  const [insertionDeferred, setInsertionDeferred] =
+    useState(false);
 
   const [isGeneratingQuestion, setIsGeneratingQuestion] =
     useState(false);
 
   // Shared tutoring
+
   const [tutoringSource, setTutoringSource] =
     useState<TutoringSource>(null);
 
   const [currentQuestion, setCurrentQuestion] =
     useState("");
 
-  const [questionCount, setQuestionCount] = useState(0);
+  const [questionCount, setQuestionCount] =
+    useState(0);
 
-  const [studentAnswer, setStudentAnswer] = useState("");
+  const [studentAnswer, setStudentAnswer] =
+    useState("");
 
   const [evaluation, setEvaluation] =
     useState<AIEvaluation | null>(null);
 
-  const [isEvaluating, setIsEvaluating] = useState(false);
+  const [isEvaluating, setIsEvaluating] =
+    useState(false);
 
   const [tutoringStatus, setTutoringStatus] =
     useState<TutoringStatus>("active");
 
-  // Transparency
-  const [showReasoning, setShowReasoning] = useState(false);
+  const [tutoringDeferred, setTutoringDeferred] =
+    useState(false);
 
-  // Error handling
   const [error, setError] = useState("");
 
   // Refs
+
   const workerRef = useRef<Worker | null>(null);
 
   const timeoutRef =
@@ -118,22 +177,54 @@ function App() {
   const executionIdRef = useRef(0);
   const requestVersionRef = useRef(0);
 
-  const submittedCodeRef = useRef("");
+  const executionCodeRef = useRef<string | null>(null);
+  const tutoringCodeRef = useRef("");
 
-  const editorRef =
-    useRef<MonacoEditor.IStandaloneCodeEditor | null>(null);
+  const isRunningRef = useRef(false);
 
   const pasteListenerRef =
     useRef<{ dispose(): void } | null>(null);
 
-  const isRunningRef = useRef(false);
+  const errorHistoryRef = useRef<ErrorHistory>({
+    signature: "",
+    count: 0,
+  });
+
+  const debugCooldownsRef =
+    useRef<Map<string, number>>(new Map());
+
+  const insertionCooldownRef = useRef(0);
+
+  const activeDebugSignatureRef =
+    useRef<string | null>(null);
+
+  const pendingDebugRef =
+    useRef<PendingDebug | null>(null);
+
+  const latestCodeRef = useRef(starterCode);
+
+  const assistanceBusyRef = useRef(false);
 
   // --------------------------------------------------
-  // Request and tutoring helpers
+  // Assistance helpers
   // --------------------------------------------------
+
+  function updatePendingDebug(
+    value: PendingDebug | null
+  ) {
+    pendingDebugRef.current = value;
+    setPendingDebug(value);
+
+    if (!value) {
+      setDebugDeferred(false);
+    }
+  }
 
   function invalidateAIRequests() {
     requestVersionRef.current += 1;
+
+    assistanceBusyRef.current = false;
+
     setIsAnalyzing(false);
     setIsGeneratingQuestion(false);
     setIsEvaluating(false);
@@ -147,14 +238,14 @@ function App() {
     setEvaluation(null);
     setIsEvaluating(false);
     setTutoringStatus("active");
+    setTutoringDeferred(false);
   }
 
-  function resetGuidance() {
-    setAnalysis(null);
-    setPendingInsertion(null);
-    setShowReasoning(false);
-    resetTutoring();
-    setError("");
+  function resetErrorHistory() {
+    errorHistoryRef.current = {
+      signature: "",
+      count: 0,
+    };
   }
 
   function clearExecutionTimeout() {
@@ -162,6 +253,153 @@ function App() {
       clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
     }
+  }
+
+  function startDebugCooldown(signature: string) {
+    debugCooldownsRef.current.set(
+      signature,
+      Date.now() + ASSISTANCE_COOLDOWN_MS
+    );
+  }
+
+  function isDebugCoolingDown(signature: string) {
+    const expiresAt =
+      debugCooldownsRef.current.get(signature) ?? 0;
+
+    if (Date.now() >= expiresAt) {
+      debugCooldownsRef.current.delete(signature);
+      return false;
+    }
+
+    return true;
+  }
+
+  function startInsertionCooldown() {
+    insertionCooldownRef.current =
+      Date.now() + ASSISTANCE_COOLDOWN_MS;
+  }
+
+  function clearActiveDebugAssistance() {
+    if (!activeDebugSignatureRef.current) {
+      return;
+    }
+
+    invalidateAIRequests();
+
+    activeDebugSignatureRef.current = null;
+
+    setAnalysis(null);
+    resetTutoring();
+    setError("");
+  }
+
+  // --------------------------------------------------
+  // Repeated error detection
+  // --------------------------------------------------
+
+  function handlePythonResult(
+    result: PythonResult,
+    executedCode: string
+  ) {
+    const pythonError =
+      extractPythonError(result.output);
+
+    // Ignore outdated results for assistance purposes.
+
+    if (executedCode !== latestCodeRef.current) {
+      return;
+    }
+
+    // Successful execution clears outdated debugging
+    // assistance but preserves insertion checks.
+
+    if (result.success && !pythonError) {
+      resetErrorHistory();
+
+      updatePendingDebug(null);
+      clearActiveDebugAssistance();
+
+      return;
+    }
+
+    if (!pythonError) {
+      resetErrorHistory();
+      updatePendingDebug(null);
+      return;
+    }
+
+    const signature = getErrorSignature(
+      pythonError.type,
+      pythonError.message
+    );
+
+    const previous = errorHistoryRef.current;
+
+    // Track consecutive related errors.
+
+    if (previous.signature === signature) {
+      errorHistoryRef.current = {
+        signature,
+        count: previous.count + 1,
+      };
+    } else {
+      errorHistoryRef.current = {
+        signature,
+        count: 1,
+      };
+
+      // Remove offers for unrelated errors.
+
+      updatePendingDebug(null);
+
+      if (
+        activeDebugSignatureRef.current &&
+        activeDebugSignatureRef.current !== signature
+      ) {
+        clearActiveDebugAssistance();
+      }
+    }
+
+    const history = errorHistoryRef.current;
+
+    // First occurrence: no assistance offer.
+
+    if (
+      history.count < REPEATED_ERROR_THRESHOLD
+    ) {
+      return;
+    }
+
+    // Respect the student's previous Skip decision.
+
+    if (isDebugCoolingDown(signature)) {
+      return;
+    }
+
+    // Do not offer the same hint while it is active.
+
+    if (
+      activeDebugSignatureRef.current === signature
+    ) {
+      return;
+    }
+
+    // Preserve the deferred state if the same error
+    // already has a pending offer.
+
+    if (
+      pendingDebugRef.current?.signature !== signature
+    ) {
+      setDebugDeferred(false);
+    }
+
+    updatePendingDebug({
+      code: executedCode,
+      output: result.output,
+      errorType: pythonError.type,
+      occurrences: history.count,
+      signature,
+    });
   }
 
   // --------------------------------------------------
@@ -176,10 +414,20 @@ function App() {
 
     const workerId = executionIdRef.current;
 
-    worker.onmessage = async (
+    worker.onmessage = (
       event: MessageEvent<PythonResult>
     ) => {
-      if (workerId !== executionIdRef.current) {
+      if (
+        workerId !== executionIdRef.current ||
+        !isRunningRef.current
+      ) {
+        return;
+      }
+
+      const executedCode =
+        executionCodeRef.current;
+
+      if (executedCode === null) {
         return;
       }
 
@@ -187,68 +435,37 @@ function App() {
 
       clearExecutionTimeout();
 
+      executionCodeRef.current = null;
       isRunningRef.current = false;
+
       setIsRunning(false);
       setOutput(result.output);
 
-      const hasPythonError =
-        /(?:Traceback \(most recent call last\)|SyntaxError:|IndentationError:)/.test(
-          result.output
-        );
-
-      if (!result.success || !hasPythonError) {
-        return;
-      }
-
-      const version = requestVersionRef.current;
-      const submittedCode = submittedCodeRef.current;
-
-      setIsAnalyzing(true);
-
-      try {
-        const aiResult = await analyzeCode(
-          submittedCode,
-          result.output
-        );
-
-        if (version !== requestVersionRef.current) {
-          return;
-        }
-
-        setAnalysis(aiResult);
-        setTutoringSource("debug");
-        setCurrentQuestion(aiResult.question);
-        setQuestionCount(1);
-        setTutoringStatus("active");
-      } catch (err) {
-        if (version !== requestVersionRef.current) {
-          return;
-        }
-
-        setError(
-          err instanceof Error
-            ? err.message
-            : "AI analysis failed"
-        );
-      } finally {
-        if (version === requestVersionRef.current) {
-          setIsAnalyzing(false);
-        }
-      }
+      handlePythonResult(result, executedCode);
     };
 
     worker.onerror = () => {
-      if (workerId !== executionIdRef.current) {
+      if (
+        workerId !== executionIdRef.current
+      ) {
         return;
       }
 
+      clearExecutionTimeout();
+
+      executionCodeRef.current = null;
       isRunningRef.current = false;
+
       setIsRunning(false);
-
       setOutput("Python execution failed.");
-      setError("Python worker encountered an error.");
 
-      resetPythonWorker();
+      resetErrorHistory();
+      updatePendingDebug(null);
+
+      worker.terminate();
+      workerRef.current = null;
+
+      executionIdRef.current += 1;
     };
 
     workerRef.current = worker;
@@ -259,6 +476,8 @@ function App() {
 
     workerRef.current?.terminate();
     workerRef.current = null;
+
+    executionCodeRef.current = null;
 
     executionIdRef.current += 1;
 
@@ -274,7 +493,11 @@ function App() {
       workerRef.current?.terminate();
       workerRef.current = null;
 
+      executionCodeRef.current = null;
+      isRunningRef.current = false;
+
       executionIdRef.current += 1;
+      requestVersionRef.current += 1;
     };
   }, []);
 
@@ -283,21 +506,20 @@ function App() {
   // --------------------------------------------------
 
   function runCode() {
-    if (
-      !workerRef.current ||
-      isRunningRef.current ||
-      isAnalyzing ||
-      isGeneratingQuestion
-    ) {
+    // Running code is independent of AI assistance.
+
+    if (isRunningRef.current) {
       return;
     }
 
-    invalidateAIRequests();
-    resetGuidance();
+    if (!workerRef.current) {
+      createPythonWorker();
+    }
 
-    submittedCodeRef.current = code;
+    executionCodeRef.current = code;
 
     isRunningRef.current = true;
+
     setIsRunning(true);
     setOutput("Running Python...");
 
@@ -306,14 +528,20 @@ function App() {
     clearExecutionTimeout();
 
     timeoutRef.current = setTimeout(() => {
-      if (executionId !== executionIdRef.current) {
+      if (
+        executionId !== executionIdRef.current
+      ) {
         return;
       }
 
       resetPythonWorker();
 
       isRunningRef.current = false;
+
       setIsRunning(false);
+
+      resetErrorHistory();
+      updatePendingDebug(null);
 
       setOutput(
         "Execution timed out after 10 seconds.\n" +
@@ -321,22 +549,152 @@ function App() {
       );
     }, EXECUTION_TIMEOUT_MS);
 
-    workerRef.current.postMessage(code);
+    workerRef.current?.postMessage(code);
   }
 
   function stopCode() {
-    if (!isRunningRef.current) return;
+    if (!isRunningRef.current) {
+      return;
+    }
 
-    invalidateAIRequests();
     resetPythonWorker();
 
     isRunningRef.current = false;
+
     setIsRunning(false);
+
+    resetErrorHistory();
+    updatePendingDebug(null);
 
     setOutput(
       "Execution stopped by user.\n" +
       "You can edit and run your code again."
     );
+  }
+
+  // --------------------------------------------------
+  // Accept debugging assistance
+  // --------------------------------------------------
+
+  async function acceptDebugAssistance() {
+    if (
+      !pendingDebug ||
+      assistanceBusyRef.current
+    ) {
+      return;
+    }
+
+    const debugRequest = pendingDebug;
+
+    invalidateAIRequests();
+
+    const version = requestVersionRef.current;
+
+    assistanceBusyRef.current = true;
+
+    activeDebugSignatureRef.current =
+      debugRequest.signature;
+
+    updatePendingDebug(null);
+
+    setAnalysis(null);
+
+    resetTutoring();
+
+    setIsAnalyzing(true);
+    setError("");
+
+    tutoringCodeRef.current = debugRequest.code;
+
+    try {
+      const result = await analyzeCode(
+        debugRequest.code,
+        debugRequest.output
+      );
+
+      if (
+        version !== requestVersionRef.current
+      ) {
+        return;
+      }
+
+      setAnalysis(result);
+    } catch (err) {
+      if (
+        version !== requestVersionRef.current
+      ) {
+        return;
+      }
+
+      activeDebugSignatureRef.current = null;
+
+      updatePendingDebug(debugRequest);
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : "AI analysis failed"
+      );
+    } finally {
+      if (
+        version === requestVersionRef.current
+      ) {
+        assistanceBusyRef.current = false;
+        setIsAnalyzing(false);
+      }
+    }
+  }
+
+  // --------------------------------------------------
+  // Skip or defer debugging assistance
+  // --------------------------------------------------
+
+  function declineDebugAssistance() {
+    if (pendingDebug) {
+      startDebugCooldown(
+        pendingDebug.signature
+      );
+    }
+
+    updatePendingDebug(null);
+  }
+
+  function deferDebugAssistance() {
+    setDebugDeferred(true);
+  }
+
+  function restoreDebugAssistance() {
+    setDebugDeferred(false);
+  }
+
+  function dismissDebugHint() {
+    if (activeDebugSignatureRef.current) {
+      startDebugCooldown(
+        activeDebugSignatureRef.current
+      );
+    }
+
+    clearActiveDebugAssistance();
+  }
+
+  // --------------------------------------------------
+  // Optional debugging understanding check
+  // --------------------------------------------------
+
+  function startDebugUnderstandingCheck() {
+    if (
+      !analysis?.question ||
+      assistanceBusyRef.current
+    ) {
+      return;
+    }
+
+    resetTutoring();
+
+    setTutoringSource("debug");
+    setCurrentQuestion(analysis.question);
+    setQuestionCount(1);
+    setTutoringStatus("active");
   }
 
   // --------------------------------------------------
@@ -346,36 +704,51 @@ function App() {
   function handleEditorMount(
     editor: MonacoEditor.IStandaloneCodeEditor
   ) {
-    editorRef.current = editor;
-
     pasteListenerRef.current?.dispose();
 
     pasteListenerRef.current = editor.onDidPaste(
-      (event: PasteEvent) => {
+      (event) => {
         const model = editor.getModel();
 
-        if (!model) return;
+        if (!model) {
+          return;
+        }
 
         const insertedCode =
           model.getValueInRange(event.range);
 
         const nonemptyLines = insertedCode
           .split(/\r?\n/)
-          .filter((line) => line.trim().length > 0);
+          .filter(
+            (line) => line.trim().length > 0
+          );
 
-        if (nonemptyLines.length < MIN_INSERTED_LINES) {
+        if (
+          nonemptyLines.length <
+          MIN_INSERTED_LINES
+        ) {
+          return;
+        }
+
+        // Respect the insertion assistance cooldown.
+
+        if (
+          Date.now() < insertionCooldownRef.current
+        ) {
           return;
         }
 
         const fullCode = model.getValue();
 
-        invalidateAIRequests();
-        resetGuidance();
+        // Do not interrupt existing tutoring or
+        // debugging assistance.
 
         setPendingInsertion({
           insertedCode,
           fullCode,
         });
+
+        setInsertionDeferred(false);
       }
     );
   }
@@ -385,22 +758,34 @@ function App() {
   // --------------------------------------------------
 
   async function acceptInsertionCheck() {
-    if (!pendingInsertion || isGeneratingQuestion) {
+    if (
+      !pendingInsertion ||
+      assistanceBusyRef.current
+    ) {
       return;
     }
+
+    const insertion = pendingInsertion;
 
     invalidateAIRequests();
 
     const version = requestVersionRef.current;
-    const insertion = pendingInsertion;
+
+    assistanceBusyRef.current = true;
+
+    activeDebugSignatureRef.current = null;
 
     setPendingInsertion(null);
-    setIsGeneratingQuestion(true);
-    setError("");
+    setInsertionDeferred(false);
+    setAnalysis(null);
 
     resetTutoring();
 
-    submittedCodeRef.current = insertion.fullCode;
+    setIsGeneratingQuestion(true);
+    setError("");
+
+    tutoringCodeRef.current =
+      insertion.fullCode;
 
     try {
       const question =
@@ -409,7 +794,9 @@ function App() {
           insertion.fullCode
         );
 
-      if (version !== requestVersionRef.current) {
+      if (
+        version !== requestVersionRef.current
+      ) {
         return;
       }
 
@@ -418,7 +805,9 @@ function App() {
       setQuestionCount(1);
       setTutoringStatus("active");
     } catch (err) {
-      if (version !== requestVersionRef.current) {
+      if (
+        version !== requestVersionRef.current
+      ) {
         return;
       }
 
@@ -430,22 +819,32 @@ function App() {
           : "Failed to generate understanding question"
       );
     } finally {
-      if (version === requestVersionRef.current) {
+      if (
+        version === requestVersionRef.current
+      ) {
+        assistanceBusyRef.current = false;
         setIsGeneratingQuestion(false);
       }
     }
   }
 
   // --------------------------------------------------
-  // Decline insertion check
+  // Skip or defer insertion check
   // --------------------------------------------------
 
   function declineInsertionCheck() {
-    invalidateAIRequests();
+    startInsertionCooldown();
 
     setPendingInsertion(null);
-    resetTutoring();
-    setError("");
+    setInsertionDeferred(false);
+  }
+
+  function deferInsertionCheck() {
+    setInsertionDeferred(true);
+  }
+
+  function restoreInsertionCheck() {
+    setInsertionDeferred(false);
   }
 
   // --------------------------------------------------
@@ -456,7 +855,7 @@ function App() {
     if (
       !currentQuestion ||
       !studentAnswer.trim() ||
-      isEvaluating ||
+      assistanceBusyRef.current ||
       tutoringStatus !== "active" ||
       evaluation
     ) {
@@ -467,23 +866,29 @@ function App() {
     const question = currentQuestion;
     const answer = studentAnswer;
 
+    assistanceBusyRef.current = true;
+
     setIsEvaluating(true);
     setError("");
 
     try {
       const result = await evaluateAnswer(
-        submittedCodeRef.current,
+        tutoringCodeRef.current,
         question,
         answer
       );
 
-      if (version !== requestVersionRef.current) {
+      if (
+        version !== requestVersionRef.current
+      ) {
         return;
       }
 
       setEvaluation(result);
 
-      if (result.understanding === "correct") {
+      if (
+        result.understanding === "correct"
+      ) {
         setTutoringStatus("understood");
       } else if (
         questionCount >= MAX_QUESTIONS ||
@@ -492,7 +897,9 @@ function App() {
         setTutoringStatus("needs-practice");
       }
     } catch (err) {
-      if (version !== requestVersionRef.current) {
+      if (
+        version !== requestVersionRef.current
+      ) {
         return;
       }
 
@@ -502,7 +909,10 @@ function App() {
           : "Evaluation failed"
       );
     } finally {
-      if (version === requestVersionRef.current) {
+      if (
+        version === requestVersionRef.current
+      ) {
+        assistanceBusyRef.current = false;
         setIsEvaluating(false);
       }
     }
@@ -520,7 +930,10 @@ function App() {
       return;
     }
 
-    setCurrentQuestion(evaluation.followUpQuestion);
+    setCurrentQuestion(
+      evaluation.followUpQuestion
+    );
+
     setQuestionCount((count) => count + 1);
 
     setStudentAnswer("");
@@ -529,16 +942,85 @@ function App() {
   }
 
   // --------------------------------------------------
-  // Skip tutoring
+  // Skip, defer, and resume tutoring
   // --------------------------------------------------
 
   function skipTutoring() {
     invalidateAIRequests();
 
+    if (tutoringSource === "insertion") {
+      startInsertionCooldown();
+    }
+
+    if (
+      tutoringSource === "debug" &&
+      activeDebugSignatureRef.current
+    ) {
+      startDebugCooldown(
+        activeDebugSignatureRef.current
+      );
+    }
+
     setTutoringStatus("skipped");
+    setTutoringDeferred(false);
     setStudentAnswer("");
     setEvaluation(null);
   }
+
+  function deferTutoring() {
+    setTutoringDeferred(true);
+  }
+
+  function restoreTutoring() {
+    setTutoringDeferred(false);
+  }
+
+  function closeTutoring() {
+    invalidateAIRequests();
+
+    if (tutoringSource === "debug") {
+      if (activeDebugSignatureRef.current) {
+        startDebugCooldown(
+          activeDebugSignatureRef.current
+        );
+      }
+
+      activeDebugSignatureRef.current = null;
+      setAnalysis(null);
+    }
+
+    if (tutoringSource === "insertion") {
+      startInsertionCooldown();
+    }
+
+    resetTutoring();
+    setError("");
+  }
+
+  // --------------------------------------------------
+  // Derived UI state
+  // --------------------------------------------------
+
+  const isAIBusy =
+    isAnalyzing ||
+    isGeneratingQuestion ||
+    isEvaluating;
+
+  const hasActiveTutoring =
+    tutoringSource !== null &&
+    tutoringStatus === "active";
+
+  const canAcceptNewAssistance =
+    !isAIBusy &&
+    !hasActiveTutoring &&
+    !analysis;
+
+  const hasAssistance =
+    analysis !== null ||
+    pendingDebug !== null ||
+    pendingInsertion !== null ||
+    isAIBusy ||
+    tutoringSource !== null;
 
   // --------------------------------------------------
   // UI
@@ -547,13 +1029,11 @@ function App() {
   return (
     <div className="app">
       <header>
-        <h2>Mind The Bug</h2>
+        <h2>Concept-Aware Programming Support</h2>
       </header>
 
       <main>
-        {/* ---------------------------------------
-            Single Python editor
-        --------------------------------------- */}
+        {/* Python editor */}
 
         <section className="editor-panel">
           <h3>main.py</h3>
@@ -564,9 +1044,12 @@ function App() {
             theme="vs-dark"
             value={code}
             onMount={handleEditorMount}
-            onChange={(value) =>
-              setCode(value ?? "")
-            }
+            onChange={(value) => {
+              const nextCode = value ?? "";
+
+              latestCodeRef.current = nextCode;
+              setCode(nextCode);
+            }}
             options={{
               minimap: { enabled: false },
               fontSize: 14,
@@ -577,13 +1060,11 @@ function App() {
           <div className="execution-controls">
             <button
               onClick={runCode}
-              disabled={
-                isRunning ||
-                isAnalyzing ||
-                isGeneratingQuestion
-              }
+              disabled={isRunning}
             >
-              {isRunning ? "Running..." : "Run Code"}
+              {isRunning
+                ? "Running..."
+                : "Run Code"}
             </button>
 
             <button
@@ -600,35 +1081,133 @@ function App() {
           <pre>{output}</pre>
         </section>
 
-        {/* ---------------------------------------
-            AI Concept Coach
-        --------------------------------------- */}
+        {/* AI Concept Coach */}
 
         <section className="ai-panel">
           <h3>AI Concept Coach</h3>
 
+          <div className="coach-status">
+            <span className="coach-status-dot" />
+
+            <span>
+              You can continue coding at any time.
+            </span>
+          </div>
+
           {/* Idle state */}
 
-          {!analysis &&
-            !pendingInsertion &&
-            !isAnalyzing &&
-            !isGeneratingQuestion &&
-            !tutoringSource && (
-              <p>
-                Run Python code to receive debugging
-                guidance, or paste a substantial block
-                of code to receive an optional
-                understanding check.
-              </p>
-            )}
+          {!hasAssistance && (
+            <p>
+              Continue working on your Python code.
+              Optional assistance will appear when
+              repeated errors or substantial code
+              insertions are detected.
+            </p>
+          )}
 
-          {/* -----------------------------------
-              Misconception debugging
-          ----------------------------------- */}
+          {/* Pending debugging assistance */}
+
+          {pendingDebug && !debugDeferred && (
+            <div className="debug-offer">
+              <h4>Debugging Hint Available</h4>
+
+              <p>
+                You've encountered a similar{" "}
+                <strong>
+                  {pendingDebug.errorType}
+                </strong>{" "}
+                {pendingDebug.occurrences} times.
+              </p>
+
+              <p>
+                Would you like a hint explaining
+                why this error might be occurring?
+              </p>
+
+              <p className="assistance-note">
+                Optional assistance. Your code
+                will not be modified.
+              </p>
+
+              {pendingDebug.code !== code && (
+                <p className="snapshot-note">
+                  This offer refers to your
+                  previous code execution.
+                </p>
+              )}
+
+              <div className="insertion-actions">
+                <button
+                  onClick={acceptDebugAssistance}
+                  disabled={!canAcceptNewAssistance}
+                >
+                  Show Hint
+                </button>
+
+                <button
+                  className="skip-button"
+                  onClick={declineDebugAssistance}
+                >
+                  Skip
+                </button>
+
+                <button
+                  className="later-button"
+                  onClick={deferDebugAssistance}
+                >
+                  Later
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Deferred debugging assistance */}
+
+          {pendingDebug && debugDeferred && (
+            <div className="deferred-assistance">
+              <div>
+                <strong>
+                  Saved Debugging Hint
+                </strong>
+
+                <p>
+                  {pendingDebug.errorType}
+                </p>
+              </div>
+
+              <div className="deferred-actions">
+                <button
+                  onClick={restoreDebugAssistance}
+                >
+                  View
+                </button>
+
+                <button
+                  className="skip-button"
+                  onClick={declineDebugAssistance}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Debugging loading state */}
 
           {isAnalyzing && (
-            <p>Analyzing your Python error...</p>
+            <div className="nonblocking-loading">
+              <p>
+                Preparing your debugging hint...
+              </p>
+
+              <small>
+                You can continue editing and
+                running your code.
+              </small>
+            </div>
           )}
+
+          {/* Debugging explanation */}
 
           {analysis && (
             <div className="coach-content">
@@ -636,257 +1215,424 @@ function App() {
 
               <p>{analysis.explanation}</p>
 
-              {"confidence" in analysis &&
-                typeof analysis.confidence ===
-                  "string" && (
-                  <p>
-                    <strong>AI Confidence:</strong>{" "}
-                    {analysis.confidence}
-                  </p>
-                )}
-
-              {"reasoning" in analysis &&
-                typeof analysis.reasoning ===
-                  "string" && (
-                  <details>
-                    <summary>
-                      Why was this suggested?
-                    </summary>
-
-                    <p>{analysis.reasoning}</p>
-
-                    <p>
-                      This is a possible misconception,
-                      not proof that you misunderstand
-                      the concept.
-                    </p>
-                  </details>
-                )}
-            </div>
-          )}
-
-          {/* -----------------------------------
-              Optional insertion check
-          ----------------------------------- */}
-
-          {pendingInsertion && (
-            <div className="insertion-offer">
-              <h4>Understanding Check Available</h4>
+              {tutoringCodeRef.current !== code && (
+                <p className="snapshot-note">
+                  This hint refers to an earlier
+                  version of your code.
+                </p>
+              )}
 
               <p>
-                It looks like you inserted a substantial
-                block of code. Would you like to check
-                your understanding of how it works?
+                <strong>AI Confidence:</strong>{" "}
+                {analysis.confidence}
               </p>
 
               <details>
                 <summary>
-                  Why am I seeing this?
+                  Why was this suggested?
                 </summary>
 
-                <p>
-                  The editor detected at least{" "}
-                  {MIN_INSERTED_LINES} nonempty lines
-                  pasted at once.
-                </p>
+                <p>{analysis.reasoning}</p>
+
+                {analysis.alternativeExplanation && (
+                  <>
+                    <strong>
+                      Alternative explanation:
+                    </strong>
+
+                    <p>
+                      {analysis.alternativeExplanation}
+                    </p>
+                  </>
+                )}
 
                 <p>
-                  This does not necessarily mean the
-                  code was generated by AI or that
-                  you don't understand it.
+                  This is a possible misconception,
+                  not proof that you misunderstand
+                  the concept.
                 </p>
               </details>
 
-              <div className="insertion-actions">
-                <button
-                  onClick={acceptInsertionCheck}
-                  disabled={isGeneratingQuestion}
-                >
-                  Check Understanding
-                </button>
+              {!tutoringSource && (
+                <div className="insertion-actions">
+                  <button
+                    onClick={
+                      startDebugUnderstandingCheck
+                    }
+                  >
+                    Check My Understanding
+                  </button>
 
-                <button
-                  className="skip-button"
-                  onClick={declineInsertionCheck}
-                >
-                  No Thanks
-                </button>
-              </div>
+                  <button
+                    className="skip-button"
+                    onClick={dismissDebugHint}
+                  >
+                    Continue Coding
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
+          {/* Pending insertion assistance */}
+
+          {pendingInsertion &&
+            !insertionDeferred && (
+              <div className="insertion-offer">
+                <h4>
+                  Understanding Check Available
+                </h4>
+
+                <p>
+                  You pasted a substantial block
+                  of code. Would you like to
+                  check how well you understand it?
+                </p>
+
+                <p className="assistance-note">
+                  This check is optional and
+                  will not change your code.
+                </p>
+
+                {pendingInsertion.fullCode !== code && (
+                  <p className="snapshot-note">
+                    This check refers to the
+                    code you originally pasted.
+                  </p>
+                )}
+
+                <details>
+                  <summary>
+                    Why am I seeing this?
+                  </summary>
+
+                  <p>
+                    The editor detected at least{" "}
+                    {MIN_INSERTED_LINES} nonempty
+                    lines pasted at once.
+                  </p>
+
+                  <p>
+                    This does not necessarily mean
+                    the code was generated by AI
+                    or that you lack understanding.
+                  </p>
+                </details>
+
+                <div className="insertion-actions">
+                  <button
+                    onClick={acceptInsertionCheck}
+                    disabled={!canAcceptNewAssistance}
+                  >
+                    Start Check
+                  </button>
+
+                  <button
+                    className="skip-button"
+                    onClick={declineInsertionCheck}
+                  >
+                    Skip
+                  </button>
+
+                  <button
+                    className="later-button"
+                    onClick={deferInsertionCheck}
+                  >
+                    Later
+                  </button>
+                </div>
+              </div>
+            )}
+
+          {/* Deferred insertion assistance */}
+
+          {pendingInsertion &&
+            insertionDeferred && (
+              <div className="deferred-assistance">
+                <div>
+                  <strong>
+                    Saved Understanding Check
+                  </strong>
+
+                  <p>
+                    Available whenever you're ready.
+                  </p>
+                </div>
+
+                <div className="deferred-actions">
+                  <button
+                    onClick={restoreInsertionCheck}
+                  >
+                    View
+                  </button>
+
+                  <button
+                    className="skip-button"
+                    onClick={declineInsertionCheck}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
+
+          {/* Insertion loading state */}
+
           {isGeneratingQuestion && (
-            <p>
-              Generating an understanding question
-              about your inserted code...
-            </p>
+            <div className="nonblocking-loading">
+              <p>
+                Generating an understanding
+                question...
+              </p>
+
+              <small>
+                You can continue editing and
+                running your code.
+              </small>
+            </div>
           )}
 
-          {/* -----------------------------------
-              Shared adaptive tutoring
-          ----------------------------------- */}
+          {/* Deferred tutoring session */}
 
-          {tutoringSource && (
-            <div className="coach-content">
+          {tutoringSource &&
+            tutoringDeferred && (
+              <div className="deferred-assistance">
+                <div>
+                  <strong>
+                    Paused Understanding Check
+                  </strong>
 
-              {tutoringStatus === "active" && (
-                <>
-                  <p className="question-progress">
+                  <p>
                     Question {questionCount} of{" "}
                     {MAX_QUESTIONS}
                   </p>
+                </div>
 
-                  <div className="coach-question">
-                    <strong>
-                      Understanding Check:
-                    </strong>
-
-                    <p>{currentQuestion}</p>
-                  </div>
-
-                  <textarea
-                    rows={4}
-                    placeholder="Explain your understanding..."
-                    value={studentAnswer}
-                    onChange={(e) =>
-                      setStudentAnswer(e.target.value)
-                    }
-                    disabled={
-                      isEvaluating ||
-                      evaluation !== null
-                    }
-                  />
-
+                <div className="deferred-actions">
                   <button
-                    onClick={checkUnderstanding}
-                    disabled={
-                      isEvaluating ||
-                      !studentAnswer.trim() ||
-                      evaluation !== null
-                    }
+                    onClick={restoreTutoring}
                   >
-                    {isEvaluating
-                      ? "Evaluating..."
-                      : "Check Understanding"}
+                    Resume
                   </button>
 
                   <button
                     className="skip-button"
                     onClick={skipTutoring}
                   >
-                    Skip and Continue Coding
+                    Skip
                   </button>
+                </div>
+              </div>
+            )}
 
-                  {evaluation && (
-                    <div
-                      className={`coach-hint ${evaluation.understanding}`}
-                    >
+          {/* Active tutoring session */}
+
+          {tutoringSource &&
+            !tutoringDeferred && (
+              <div className="coach-content">
+                {tutoringStatus === "active" && (
+                  <>
+                    <p className="question-progress">
+                      Question {questionCount} of{" "}
+                      {MAX_QUESTIONS}
+                    </p>
+
+                    {tutoringCodeRef.current !== code && (
+                      <p className="snapshot-note">
+                        This question refers to
+                        the earlier code used
+                        to start this check.
+                      </p>
+                    )}
+
+                    <div className="coach-question">
                       <strong>
-                        Understanding:{" "}
-                        {evaluation.understanding}
+                        Understanding Check:
                       </strong>
 
-                      <p>{evaluation.feedback}</p>
-
-                      {evaluation.hint && (
-                        <>
-                          <strong>Hint:</strong>
-                          <p>{evaluation.hint}</p>
-                        </>
-                      )}
-
-                      {evaluation.followUpQuestion &&
-                        questionCount <
-                          MAX_QUESTIONS && (
-                          <button
-                            onClick={continueTutoring}
-                          >
-                            Try Another Question
-                          </button>
-                        )}
+                      <p>{currentQuestion}</p>
                     </div>
-                  )}
-                </>
-              )}
 
-              {/* Correct understanding */}
+                    <textarea
+                      rows={4}
+                      placeholder="Explain your understanding..."
+                      value={studentAnswer}
+                      onChange={(e) =>
+                        setStudentAnswer(
+                          e.target.value
+                        )
+                      }
+                      disabled={
+                        isEvaluating ||
+                        evaluation !== null
+                      }
+                    />
 
-              {tutoringStatus === "understood" && (
-                <div className="tutoring-complete">
-                  <h4>
-                    Understanding Demonstrated!
-                  </h4>
+                    <div className="insertion-actions">
+                      <button
+                        onClick={checkUnderstanding}
+                        disabled={
+                          isEvaluating ||
+                          !studentAnswer.trim() ||
+                          evaluation !== null
+                        }
+                      >
+                        {isEvaluating
+                          ? "Evaluating..."
+                          : "Check Understanding"}
+                      </button>
 
-                  <p>
-                    You've demonstrated understanding
-                    of this concept.
-                  </p>
+                      <button
+                        className="skip-button"
+                        onClick={skipTutoring}
+                      >
+                        Skip
+                      </button>
 
-                  {evaluation && (
-                    <p>{evaluation.feedback}</p>
-                  )}
+                      <button
+                        className="later-button"
+                        onClick={deferTutoring}
+                      >
+                        Later
+                      </button>
+                    </div>
 
-                  <p>
-                    You can continue editing and
-                    running your Python code.
-                  </p>
-                </div>
-              )}
+                    {evaluation && (
+                      <div
+                        className={`coach-hint ${evaluation.understanding}`}
+                      >
+                        <strong>
+                          Understanding:{" "}
+                          {evaluation.understanding}
+                        </strong>
 
-              {/* Student skipped */}
+                        <p>{evaluation.feedback}</p>
 
-              {tutoringStatus === "skipped" && (
-                <div className="tutoring-complete">
-                  <h4>Tutoring Skipped</h4>
+                        {evaluation.hint && (
+                          <>
+                            <strong>Hint:</strong>
 
-                  <p>
-                    You can continue coding.
-                    Your understanding has not
-                    been evaluated.
-                  </p>
-                </div>
-              )}
+                            <p>{evaluation.hint}</p>
+                          </>
+                        )}
 
-              {/* Maximum questions reached */}
+                        {evaluation.followUpQuestion &&
+                          questionCount <
+                            MAX_QUESTIONS && (
+                            <button
+                              onClick={continueTutoring}
+                            >
+                              Try Another Question
+                            </button>
+                          )}
+                      </div>
+                    )}
+                  </>
+                )}
 
-              {tutoringStatus ===
-                "needs-practice" && (
-                <div className="tutoring-needs-practice">
-                  <h4>Let's Keep Practicing!</h4>
+                {/* Correct understanding */}
 
-                  <p>
-                    You've reached the end of this
-                    understanding check.
-                    You can continue coding and
-                    revisit this concept later.
-                  </p>
+                {tutoringStatus === "understood" && (
+                  <div className="tutoring-complete">
+                    <h4>
+                      Understanding Demonstrated!
+                    </h4>
 
-                  {evaluation && (
-                    <>
-                      <strong>Final Feedback:</strong>
+                    <p>
+                      You've demonstrated
+                      understanding of this concept.
+                    </p>
+
+                    {evaluation && (
                       <p>{evaluation.feedback}</p>
+                    )}
 
-                      {evaluation.hint && (
-                        <>
-                          <strong>
-                            Conceptual Hint:
-                          </strong>
-                          <p>{evaluation.hint}</p>
-                        </>
-                      )}
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
+                    <button
+                      onClick={closeTutoring}
+                    >
+                      Continue Coding
+                    </button>
+                  </div>
+                )}
+
+                {/* Skipped tutoring */}
+
+                {tutoringStatus === "skipped" && (
+                  <div className="tutoring-complete">
+                    <h4>Tutoring Skipped</h4>
+
+                    <p>
+                      You can continue coding.
+                      This understanding check
+                      was not completed.
+                    </p>
+
+                    <button
+                      onClick={closeTutoring}
+                    >
+                      Continue Coding
+                    </button>
+                  </div>
+                )}
+
+                {/* Additional practice */}
+
+                {tutoringStatus === "needs-practice" && (
+                  <div className="tutoring-needs-practice">
+                    <h4>
+                      Let's Keep Practicing!
+                    </h4>
+
+                    <p>
+                      You've reached the end
+                      of this understanding check.
+                      You can revisit this concept
+                      later.
+                    </p>
+
+                    {evaluation && (
+                      <>
+                        <strong>
+                          Final Feedback:
+                        </strong>
+
+                        <p>{evaluation.feedback}</p>
+
+                        {evaluation.hint && (
+                          <>
+                            <strong>
+                              Conceptual Hint:
+                            </strong>
+
+                            <p>{evaluation.hint}</p>
+                          </>
+                        )}
+                      </>
+                    )}
+
+                    <button
+                      onClick={closeTutoring}
+                    >
+                      Continue Coding
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
           {/* Error messages */}
 
           {error && (
-            <p role="alert" style={{ color: "red" }}>
-              {error}
-            </p>
+            <div className="assistance-error">
+              <p role="alert">{error}</p>
+
+              <button
+                className="skip-button"
+                onClick={() => setError("")}
+              >
+                Dismiss
+              </button>
+            </div>
           )}
         </section>
       </main>
