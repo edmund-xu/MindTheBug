@@ -13,8 +13,24 @@ import {
 const app = express();
 const PORT = 3001;
 
+// Provider selection. With OPENAI_API_KEY set, OpenAI is
+// used. Without it, the server falls back to a free local
+// model served by Ollama's OpenAI-compatible endpoint.
+// LLM_BASE_URL / LLM_MODEL override either default.
+
+const usingOpenAI = Boolean(process.env.OPENAI_API_KEY);
+
+const LLM_BASE_URL =
+  process.env.LLM_BASE_URL ??
+  (usingOpenAI ? undefined : "http://localhost:11434/v1");
+
+const LLM_MODEL =
+  process.env.LLM_MODEL ??
+  (usingOpenAI ? "gpt-4.1-mini" : "gemma4:e4b");
+
 const client = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
+  apiKey: process.env.OPENAI_API_KEY ?? "ollama",
+  baseURL: LLM_BASE_URL,
 });
 
 app.use(cors());
@@ -55,7 +71,7 @@ async function askAI(
 ): Promise<Record<string, unknown>> {
   const response =
     await client.chat.completions.create({
-      model: "gpt-4.1-mini",
+      model: LLM_MODEL,
 
       messages: [
         {
@@ -73,6 +89,17 @@ async function askAI(
       },
 
       temperature: 0.3,
+
+      // Local Gemma otherwise spends ~2-20 s on hidden
+      // reasoning before answering; the tutor's tasks
+      // are short, so latency matters more (ASN-03
+      // target: a hint within 3 s).
+      ...(usingOpenAI
+        ? {}
+        : ({ reasoning_effort: "none" } as Record<
+            string,
+            unknown
+          >)),
     });
 
   const content =
@@ -115,6 +142,8 @@ app.get("/api/health", (_req, res) => {
   res.json({
     status: "ok",
     service: "Concept-Aware Programming Support",
+    model: LLM_MODEL,
+    provider: usingOpenAI ? "openai" : "local",
   });
 });
 
@@ -380,6 +409,9 @@ app.post(
 
       res.json({
         question: result.question,
+        concept: isNonEmptyString(result.concept)
+          ? result.concept.slice(0, 40)
+          : null,
       });
     } catch (error) {
       sendServerError(
@@ -441,6 +473,7 @@ app.post("/api/hint", async (req, res) => {
 
 app.listen(PORT, () => {
   console.log(
-    `Concept-Aware IDE API running at http://localhost:${PORT}`
+    `Concept-Aware IDE API running at http://localhost:${PORT}` +
+      ` (model: ${LLM_MODEL}, ${usingOpenAI ? "OpenAI" : "local via Ollama"})`
   );
 });
