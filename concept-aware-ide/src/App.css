@@ -1375,3 +1375,497 @@ body {
   }
 }
 
+
+/* ==================================================
+   Scenario bar, AI snippet, pause-gated offers, log
+================================================== */
+
+.scenario-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
+.scenario-bar label {
+  font-weight: 700;
+  color: #334155;
+}
+
+.scenario-bar select {
+  padding: 6px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #1e293b;
+  font: inherit;
+}
+
+.scenario-goal {
+  flex-basis: 100%;
+  margin: 0;
+  color: #475569;
+  line-height: 1.5;
+}
+
+.ai-snippet {
+  margin-bottom: 12px;
+  border: 1px solid #c7d2fe;
+  border-radius: 8px;
+  background: #eef2ff;
+  overflow: hidden;
+}
+
+.ai-snippet-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: #3730a3;
+}
+
+.ai-snippet-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #4f46e5;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.app .ai-snippet-copy {
+  margin-left: auto;
+  padding: 5px 12px;
+  font-size: 12px;
+}
+
+.ai-snippet pre {
+  margin: 0;
+  padding: 10px 14px;
+  background: #1e1e2e;
+  color: #e2e8f0;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-x: auto;
+}
+
+.offer-waiting {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px dashed #93c5fd;
+  border-radius: 7px;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.offer-waiting p {
+  margin: 0;
+  flex: 1;
+}
+
+.offer-waiting-dot {
+  width: 8px;
+  height: 8px;
+  min-width: 8px;
+  border-radius: 50%;
+  background: #3b82f6;
+  animation: offer-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes offer-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .offer-waiting-dot { animation: none; }
+}
+
+.app .session-log-button {
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
+/* ==================================================
+   Execution trace
+================================================== */
+
+.trace-entry {
+  margin: 14px 0;
+}
+
+.app .trace-launch {
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid #1d4ed8;
+  background: #1d4ed8;
+  color: #ffffff;
+  font-weight: 700;
+  text-align: left;
+}
+
+.app .trace-launch.subtle {
+  margin: 10px 0 4px;
+  border-color: #cbd5e1;
+  background: #ffffff;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.trace-panel {
+  margin: 10px 0;
+  padding: 12px;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-size: 13px;
+}
+
+.trace-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.trace-source {
+  padding: 2px 8px;
+  border: 1px solid #334155;
+  border-radius: 999px;
+  color: #86efac;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.trace-timeline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-bottom: 10px;
+}
+
+.app .trace-tick {
+  width: 12px;
+  height: 12px;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid #475569;
+  border-radius: 3px;
+  background: #1e293b;
+}
+
+.app .trace-tick.done {
+  background: #334155;
+}
+
+.app .trace-tick.problem {
+  border-color: #f87171;
+  background: #7f1d1d;
+}
+
+.app .trace-tick.current {
+  border-color: #60a5fa;
+  background: #3b82f6;
+  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.35);
+}
+
+.app .trace-tick.current.problem {
+  border-color: #fecaca;
+  background: #ef4444;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.4);
+}
+
+.trace-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.app .trace-controls button {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.trace-counter {
+  margin-left: auto;
+  color: #94a3b8;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.trace-step {
+  padding: 10px;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  background: #111c33;
+}
+
+.trace-step.problem {
+  border-color: #ef4444;
+  background: #2a1215;
+}
+
+.trace-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.trace-line-no {
+  color: #94a3b8;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.trace-line code,
+.trace-watches code {
+  font-family: "SF Mono", Menlo, Consolas, monospace;
+  color: #f8fafc;
+}
+
+.trace-vars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.trace-var {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid #334155;
+  border-radius: 5px;
+  font-family: "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.trace-var-name {
+  padding: 2px 6px;
+  background: #1e293b;
+  color: #93c5fd;
+}
+
+.trace-var-value {
+  padding: 2px 6px;
+  color: #e2e8f0;
+}
+
+.trace-var.changed {
+  border-color: #facc15;
+}
+
+.trace-var.changed .trace-var-value {
+  background: rgba(250, 204, 21, 0.15);
+  color: #fef08a;
+}
+
+.trace-watches {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.trace-watches li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 4px 8px;
+  border-left: 3px solid #475569;
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.trace-watches li.true {
+  border-left-color: #22c55e;
+}
+
+.trace-watches li.false {
+  border-left-color: #94a3b8;
+}
+
+.trace-watches li.bad {
+  border-left-color: #ef4444;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.trace-watches em {
+  color: #fca5a5;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.trace-crash {
+  margin: 8px 0 0;
+  color: #fca5a5;
+}
+
+.trace-output {
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: #020617;
+  color: #cbd5e1;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.trace-note {
+  margin: 8px 0 0;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.trace-editor-line {
+  background: rgba(59, 130, 246, 0.22);
+}
+
+.trace-editor-line.problem {
+  background: rgba(239, 68, 68, 0.3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app .trace-tick.current {
+    box-shadow: none;
+  }
+}
+
+/* ==================================================
+   Open learner model
+================================================== */
+
+.learner-panel {
+  margin-top: 18px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  font-size: 13px;
+}
+
+.learner-panel summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.learner-count {
+  min-width: 22px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 11px;
+  text-align: center;
+}
+
+.learner-empty {
+  margin: 0;
+  padding: 0 12px 12px;
+  color: #64748b;
+  line-height: 1.5;
+}
+
+.learner-list {
+  margin: 0;
+  padding: 0 12px;
+  list-style: none;
+}
+
+.learner-item {
+  padding: 10px 0;
+  border-top: 1px solid #e2e8f0;
+}
+
+.learner-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.learner-level,
+.learner-quiet {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.learner-level.new {
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.learner-level.learning {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.learner-level.solid {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.learner-quiet {
+  background: #ede9fe;
+  color: #5b21b6;
+}
+
+.learner-evidence,
+.learner-effect {
+  margin: 4px 0 0;
+  color: #475569;
+  line-height: 1.45;
+}
+
+.learner-effect {
+  color: #1d4ed8;
+}
+
+.learner-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.app .learner-actions button,
+.app .learner-footer button {
+  padding: 3px 9px;
+  font-size: 11px;
+}
+
+.learner-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-top: 1px solid #e2e8f0;
+  color: #64748b;
+  font-size: 11px;
+}
+
+.app .trace-controls .later-button {
+  border-color: #f87171;
+  background: transparent;
+  color: #fecaca;
+}
+
+.app .trace-controls .later-button:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.15);
+}

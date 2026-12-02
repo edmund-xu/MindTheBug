@@ -115,9 +115,10 @@ export async function evaluateAnswer(
 export async function generateInsertionQuestion(
   insertedCode: string,
   fullCode: string
-): Promise<string> {
+): Promise<{ question: string; concept: string | null }> {
   const result = await postJSON<{
     question: string;
+    concept?: string | null;
   }>(
     "/api/insertion-question",
     {
@@ -135,7 +136,14 @@ export async function generateInsertionQuestion(
     );
   }
 
-  return result.question;
+  return {
+    question: result.question,
+    concept:
+      typeof result.concept === "string" &&
+      result.concept.trim()
+        ? result.concept.trim().slice(0, 40)
+        : null,
+  };
 }
 
 // --------------------------------------------------

@@ -1,4 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import Editor from "@monaco-editor/react";
 import type { editor as MonacoEditor } from "monaco-editor";
 
@@ -13,21 +18,100 @@ import type {
   AIEvaluation,
 } from "./ai/api";
 
+import TracePanel from "./components/TracePanel";
+import type { TraceResult } from "./components/TracePanel";
+
+import LearnerPanel from "./components/LearnerPanel";
+
+import {
+  addEvidence,
+  conceptForError,
+  forgetConcept,
+  loadModel,
+  PASTE_CONCEPT,
+  pasteLinesFor,
+  repeatThresholdFor,
+  saveModel,
+  setQuiet,
+} from "./coach/learnerModel";
+
+import type {
+  EvidenceKind,
+  LearnerModel,
+} from "./coach/learnerModel";
+
 import "./App.css";
 
 // ==================================================
 // Configuration
 // ==================================================
 
-const starterCode = `numbers = [10, 20, 30]
+// Scenarios mirror the three ASN-05 study tasks so
+// demos and re-tests start from identical code.
 
-for i in range(3):
-    print(numbers[i + 1])
-`;
+type Scenario = {
+  id: string;
+  label: string;
+  goal: string;
+  starterCode: string;
+  aiSnippet?: string;
+};
+
+const SCENARIOS: Scenario[] = [
+  {
+    id: "t1",
+    label: "Task 1 · Print every number",
+    goal:
+      "Print every number in the list, then explain why the original error happened.",
+    starterCode: `numbers = [10, 20, 30, 40, 50]
+
+for i in range(len(numbers) + 1):
+    print(numbers[i])
+`,
+  },
+  {
+    id: "t2",
+    label: "Task 2 · Use AI-written code",
+    goal:
+      "Paste the AI's code, change it to sum the ODD numbers (expected: 9), and explain how it decides which numbers to include.",
+    starterCode: `# Paste the code from the AI assistant below.
+`,
+    aiSnippet: `numbers = [1, 2, 3, 4, 5, 6]
+total = 0
+
+for number in numbers:
+    if number % 2 == 0:
+        total += number
+
+print(total)`,
+  },
+  {
+    id: "t3",
+    label: "Task 3 · Age next year",
+    goal:
+      "Make the program print 21. Accept or skip any help offered.",
+    starterCode: `age = "20"
+next_year = age + 1
+print(next_year)
+`,
+  },
+  {
+    id: "free",
+    label: "Free practice",
+    goal: "Write any Python you like.",
+    starterCode: `# Write Python here, then press Run.
+`,
+  },
+];
+
+const starterCode = SCENARIOS[0].starterCode;
+
+// An offer is held until the student pauses, so it
+// lands at a natural breakpoint instead of mid-edit
+// (ASN-05: prompt timing scored 2.40/5).
+const PAUSE_BEFORE_OFFER_MS = 3000;
 
 const MAX_QUESTIONS = 3;
-const MIN_INSERTED_LINES = 5;
-const REPEATED_ERROR_THRESHOLD = 2;
 const EXECUTION_TIMEOUT_MS = 10000;
 const ASSISTANCE_COOLDOWN_MS = 30000;
 
@@ -64,6 +148,12 @@ type PendingDebug = {
 type ErrorHistory = {
   signature: string;
   count: number;
+};
+
+type SessionEvent = {
+  t: number;
+  type: string;
+  detail?: Record<string, unknown>;
 };
 
 // ==================================================
@@ -240,6 +330,68 @@ function App() {
 
   const [error, setError] = useState("");
 
+  // Scenario, pause detection, and session log
+
+  const [scenarioId, setScenarioId] =
+    useState(SCENARIOS[0].id);
+
+  const [lastActivityAt, setLastActivityAt] =
+    useState(() => Date.now());
+
+  const [now, setNow] = useState(() => Date.now());
+
+  const [sessionLog, setSessionLog] =
+    useState<SessionEvent[]>([]);
+
+  const [snippetCopied, setSnippetCopied] =
+    useState(false);
+
+  // Learner model (what the coach thinks you know)
+
+  const [learnerModel, setLearnerModel] =
+    useState<LearnerModel>(loadModel);
+
+  const learnerModelRef = useRef(learnerModel);
+
+  useEffect(() => {
+    learnerModelRef.current = learnerModel;
+    saveModel(learnerModel);
+  }, [learnerModel]);
+
+  // Execution trace
+
+  const [trace, setTrace] = useState<{
+    source: "debug" | "check";
+    code: string;
+    result: TraceResult;
+  } | null>(null);
+
+  const [isTracing, setIsTracing] = useState(false);
+
+  const traceWorkerRef = useRef<Worker | null>(null);
+  const traceRequestRef = useRef(0);
+
+  const editorRef =
+    useRef<MonacoEditor.IStandaloneCodeEditor | null>(null);
+
+  const traceDecorationsRef =
+    useRef<MonacoEditor.IEditorDecorationsCollection | null>(
+      null
+    );
+
+  const traceCodeRef = useRef<string | null>(null);
+
+  const tutoringConceptRef =
+    useRef<{ id: string; label: string } | null>(null);
+
+  const sessionStartRef = useRef(Date.now());
+  const offerShownAtRef =
+    useRef<{ debug: number; insertion: number }>({
+      debug: 0,
+      insertion: 0,
+    });
+  const aiRequestStartRef = useRef(0);
+
   // Refs
 
   const workerRef = useRef<Worker | null>(null);
@@ -277,6 +429,228 @@ function App() {
 
   const latestCodeRef = useRef(starterCode);
   const assistanceBusyRef = useRef(false);
+
+  // ==================================================
+  // Session log and pause detection
+  // ==================================================
+
+  function logEvent(
+    type: string,
+    detail?: Record<string, unknown>
+  ) {
+    const t = Date.now() - sessionStartRef.current;
+
+    setSessionLog((log) => [
+      ...log,
+      detail ? { t, type, detail } : { t, type },
+    ]);
+  }
+
+  function recordEvidence(
+    concept: { id: string; label: string },
+    kind: EvidenceKind
+  ) {
+    const next = addEvidence(
+      learnerModelRef.current,
+      concept,
+      kind
+    );
+
+    learnerModelRef.current = next;
+    setLearnerModel(next);
+
+    logEvent("learner_evidence", {
+      concept: concept.label,
+      kind,
+    });
+  }
+
+  function updateLearnerModel(next: LearnerModel) {
+    learnerModelRef.current = next;
+    setLearnerModel(next);
+  }
+
+  function clearTrace() {
+    traceRequestRef.current += 1;
+    traceCodeRef.current = null;
+    traceDecorationsRef.current?.clear();
+    setTrace(null);
+    setIsTracing(false);
+  }
+
+  function requestTrace(
+    source: "debug" | "check",
+    traceCode: string
+  ) {
+    if (!traceWorkerRef.current) {
+      traceWorkerRef.current = new Worker(
+        new URL("./python.worker.ts", import.meta.url),
+        { type: "module" }
+      );
+    }
+
+    const worker = traceWorkerRef.current;
+    const requestId = ++traceRequestRef.current;
+    const startedAt = Date.now();
+
+    setIsTracing(true);
+    setTrace(null);
+
+    // A runaway trace is capped in Python, but a hung
+    // runtime is still cut off here.
+    const timeout = setTimeout(() => {
+      if (requestId !== traceRequestRef.current) {
+        return;
+      }
+
+      worker.terminate();
+      traceWorkerRef.current = null;
+      setIsTracing(false);
+      setError("Tracing took too long. Try a shorter program.");
+    }, EXECUTION_TIMEOUT_MS);
+
+    worker.onmessage = (
+      event: MessageEvent<{
+        kind?: string;
+        success: boolean;
+        trace?: TraceResult;
+        message?: string;
+      }>
+    ) => {
+      if (
+        event.data.kind !== "trace" ||
+        requestId !== traceRequestRef.current
+      ) {
+        return;
+      }
+
+      clearTimeout(timeout);
+      setIsTracing(false);
+
+      if (!event.data.success || !event.data.trace) {
+        setError("Could not trace this program.");
+        return;
+      }
+
+      traceCodeRef.current = traceCode;
+      setTrace({
+        source,
+        code: traceCode,
+        result: event.data.trace,
+      });
+
+      logEvent("trace_opened", {
+        source,
+        steps: event.data.trace.steps.length,
+        error: event.data.trace.error?.type ?? null,
+        seconds: Math.round((Date.now() - startedAt) / 100) / 10,
+      });
+    };
+
+    worker.postMessage({ kind: "trace", code: traceCode });
+  }
+
+  const focusTraceLine = useCallback(
+    (line: number | null, isProblem: boolean) => {
+      const editor = editorRef.current;
+
+      if (!editor) {
+        return;
+      }
+
+      if (!traceDecorationsRef.current) {
+        traceDecorationsRef.current =
+          editor.createDecorationsCollection();
+      }
+
+      // Only mark lines when the editor still shows the
+      // traced code; otherwise line numbers would lie.
+      if (
+        line === null ||
+        editor.getValue() !== traceCodeRef.current
+      ) {
+        traceDecorationsRef.current.clear();
+        return;
+      }
+
+      traceDecorationsRef.current.set([
+        {
+          range: {
+            startLineNumber: line,
+            startColumn: 1,
+            endLineNumber: line,
+            endColumn: 1,
+          },
+          options: {
+            isWholeLine: true,
+            className: isProblem
+              ? "trace-editor-line problem"
+              : "trace-editor-line",
+            glyphMarginClassName: "trace-editor-glyph",
+          },
+        },
+      ]);
+
+      editor.revealLineInCenterIfOutsideViewport(line);
+    },
+    []
+  );
+
+  function markActivity() {
+    const timestamp = Date.now();
+
+    setLastActivityAt(timestamp);
+    setNow(timestamp);
+  }
+
+  function secondsSinceOffer(
+    kind: "debug" | "insertion"
+  ) {
+    const shownAt = offerShownAtRef.current[kind];
+
+    return shownAt
+      ? Math.round((Date.now() - shownAt) / 100) / 10
+      : null;
+  }
+
+  function startAIRequestTimer() {
+    aiRequestStartRef.current = Date.now();
+  }
+
+  function aiLatencySeconds() {
+    return (
+      Math.round(
+        (Date.now() - aiRequestStartRef.current) / 100
+      ) / 10
+    );
+  }
+
+  function exportSessionLog() {
+    const blob = new Blob(
+      [
+        JSON.stringify(
+          {
+            scenario: scenarioId,
+            pauseBeforeOfferMs: PAUSE_BEFORE_OFFER_MS,
+            exportedAt: new Date().toISOString(),
+            events: sessionLog,
+          },
+          null,
+          2
+        ),
+      ],
+      { type: "application/json" }
+    );
+
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+
+    link.href = url;
+    link.download = `mindthebug-session-${scenarioId}.json`;
+    link.click();
+
+    URL.revokeObjectURL(url);
+  }
 
   // ==================================================
   // Assistance helpers
@@ -360,6 +734,7 @@ function App() {
 
     activeDebugSignatureRef.current = null;
 
+    clearTrace();
     setAnalysis(null);
     resetTutoring();
     setError("");
@@ -384,6 +759,18 @@ function App() {
     }
 
     if (result.success && !pythonError) {
+      const fixedType =
+        errorHistoryRef.current.signature.split(":")[0];
+
+      if (fixedType) {
+        recordEvidence(
+          conceptForError(fixedType),
+          activeDebugSignatureRef.current
+            ? "fixed-with-help"
+            : "fixed-alone"
+        );
+      }
+
       resetErrorHistory();
       updatePendingDebug(null);
       clearActiveDebugAssistance();
@@ -414,6 +801,11 @@ function App() {
         count: 1,
       };
 
+      recordEvidence(
+        conceptForError(pythonError.type),
+        "error"
+      );
+
       updatePendingDebug(null);
 
       if (
@@ -426,8 +818,15 @@ function App() {
 
     const history = errorHistoryRef.current;
 
+    // Adaptive: a concept the student has shown they
+    // know needs more repeats before help is offered.
+    const errorConcept =
+      learnerModelRef.current[
+        conceptForError(pythonError.type).id
+      ];
+
     if (
-      history.count < REPEATED_ERROR_THRESHOLD
+      history.count < repeatThresholdFor(errorConcept)
     ) {
       return;
     }
@@ -446,6 +845,11 @@ function App() {
       pendingDebugRef.current?.signature !== signature
     ) {
       setDebugDeferred(false);
+
+      logEvent("debug_offer_queued", {
+        errorType: pythonError.type,
+        occurrences: history.count,
+      });
     }
 
     updatePendingDebug({
@@ -495,6 +899,16 @@ function App() {
 
       setIsRunning(false);
       setOutput(result.output);
+
+      // Reading fresh output counts as activity, so an
+      // offer never covers an error being read.
+      markActivity();
+
+      const runError = extractPythonError(result.output);
+
+      logEvent("run", {
+        error: runError ? runError.type : null,
+      });
 
       handlePythonResult(result, executedCode);
     };
@@ -635,7 +1049,12 @@ function App() {
 
     const debugRequest = pendingDebug;
 
+    logEvent("debug_offer_accepted", {
+      decisionSeconds: secondsSinceOffer("debug"),
+    });
+
     invalidateAIRequests();
+    startAIRequestTimer();
 
     const version = requestVersionRef.current;
 
@@ -643,6 +1062,12 @@ function App() {
 
     activeDebugSignatureRef.current =
       debugRequest.signature;
+
+    tutoringConceptRef.current = conceptForError(
+      debugRequest.errorType
+    );
+
+    clearTrace();
 
     updatePendingDebug(null);
     setAnalysis(null);
@@ -667,6 +1092,12 @@ function App() {
       }
 
       setAnalysis(result);
+
+      logEvent("debug_hint_shown", {
+        latencySeconds: aiLatencySeconds(),
+        confidence: result.confidence,
+        concept: result.concept,
+      });
     } catch (err) {
       if (
         version !== requestVersionRef.current
@@ -698,9 +1129,19 @@ function App() {
   // ==================================================
 
   function declineDebugAssistance() {
+    logEvent("debug_offer_skipped", {
+      decisionSeconds: secondsSinceOffer("debug"),
+      wasDeferred: debugDeferred,
+    });
+
     if (pendingDebug) {
       startDebugCooldown(
         pendingDebug.signature
+      );
+
+      recordEvidence(
+        conceptForError(pendingDebug.errorType),
+        "skipped"
       );
     }
 
@@ -708,6 +1149,10 @@ function App() {
   }
 
   function deferDebugAssistance() {
+    logEvent("debug_offer_later", {
+      decisionSeconds: secondsSinceOffer("debug"),
+    });
+
     setDebugDeferred(true);
   }
 
@@ -750,6 +1195,8 @@ function App() {
   ) {
     pasteListenerRef.current?.dispose();
 
+    editorRef.current = editor;
+
     pasteListenerRef.current = editor.onDidPaste(
       (event) => {
         const model = editor.getModel();
@@ -769,7 +1216,9 @@ function App() {
 
         if (
           nonemptyLines.length <
-          MIN_INSERTED_LINES
+          pasteLinesFor(
+            learnerModelRef.current[PASTE_CONCEPT.id]
+          )
         ) {
           return;
         }
@@ -781,6 +1230,10 @@ function App() {
         }
 
         const fullCode = model.getValue();
+
+        logEvent("insertion_offer_queued", {
+          lines: nonemptyLines.length,
+        });
 
         setPendingInsertion({
           insertedCode,
@@ -806,7 +1259,12 @@ function App() {
 
     const insertion = pendingInsertion;
 
+    logEvent("insertion_offer_accepted", {
+      decisionSeconds: secondsSinceOffer("insertion"),
+    });
+
     invalidateAIRequests();
+    startAIRequestTimer();
 
     const version = requestVersionRef.current;
 
@@ -825,18 +1283,31 @@ function App() {
     tutoringCodeRef.current =
       insertion.fullCode;
 
+    clearTrace();
+
     try {
-      const question =
+      const { question, concept } =
         await generateInsertionQuestion(
           insertion.insertedCode,
           insertion.fullCode
         );
+
+      tutoringConceptRef.current = concept
+        ? {
+            id: `concept:${concept.toLowerCase()}`,
+            label: concept,
+          }
+        : null;
 
       if (
         version !== requestVersionRef.current
       ) {
         return;
       }
+
+      logEvent("insertion_question_shown", {
+        latencySeconds: aiLatencySeconds(),
+      });
 
       setTutoringSource("insertion");
       setCurrentQuestion(question);
@@ -867,13 +1338,24 @@ function App() {
   }
 
   function declineInsertionCheck() {
+    logEvent("insertion_offer_skipped", {
+      decisionSeconds: secondsSinceOffer("insertion"),
+      wasDeferred: insertionDeferred,
+    });
+
     startInsertionCooldown();
+
+    recordEvidence(PASTE_CONCEPT, "skipped");
 
     setPendingInsertion(null);
     setInsertionDeferred(false);
   }
 
   function deferInsertionCheck() {
+    logEvent("insertion_offer_later", {
+      decisionSeconds: secondsSinceOffer("insertion"),
+    });
+
     setInsertionDeferred(true);
   }
 
@@ -902,6 +1384,7 @@ function App() {
 
     assistanceBusyRef.current = true;
 
+    startAIRequestTimer();
     setIsEvaluating(true);
     setError("");
 
@@ -919,6 +1402,31 @@ function App() {
       }
 
       setEvaluation(result);
+
+      const evidenceKind: EvidenceKind =
+        result.understanding === "correct"
+          ? "check-correct"
+          : result.understanding === "partial"
+            ? "check-partial"
+            : "check-incorrect";
+
+      if (tutoringConceptRef.current) {
+        recordEvidence(
+          tutoringConceptRef.current,
+          evidenceKind
+        );
+      }
+
+      if (tutoringSource === "insertion") {
+        recordEvidence(PASTE_CONCEPT, evidenceKind);
+      }
+
+      logEvent("answer_evaluated", {
+        source: tutoringSource,
+        questionNumber: questionCount,
+        understanding: result.understanding,
+        latencySeconds: aiLatencySeconds(),
+      });
 
       if (
         result.understanding === "correct"
@@ -972,6 +1480,20 @@ function App() {
   }
 
   function skipTutoring() {
+    logEvent("check_skipped", {
+      source: tutoringSource,
+      questionNumber: questionCount,
+    });
+
+    recordEvidence(
+      tutoringSource === "insertion"
+        ? PASTE_CONCEPT
+        : tutoringConceptRef.current ?? PASTE_CONCEPT,
+      "skipped"
+    );
+
+    clearTrace();
+
     invalidateAIRequests();
 
     if (tutoringSource === "insertion") {
@@ -1003,6 +1525,7 @@ function App() {
 
   function closeTutoring() {
     invalidateAIRequests();
+    clearTrace();
 
     if (tutoringSource === "debug") {
       if (activeDebugSignatureRef.current) {
@@ -1022,6 +1545,161 @@ function App() {
     resetTutoring();
     setError("");
   }
+
+  // ==================================================
+  // Scenario switching
+  // ==================================================
+
+  function switchScenario(nextId: string) {
+    const scenario = SCENARIOS.find(
+      (item) => item.id === nextId
+    );
+
+    if (!scenario) {
+      return;
+    }
+
+    if (isRunningRef.current) {
+      resetPythonWorker();
+      isRunningRef.current = false;
+      setIsRunning(false);
+    }
+
+    invalidateAIRequests();
+
+    activeDebugSignatureRef.current = null;
+    debugCooldownsRef.current.clear();
+    insertionCooldownRef.current = 0;
+
+    updatePendingDebug(null);
+    setPendingInsertion(null);
+    setInsertionDeferred(false);
+    setAnalysis(null);
+    resetTutoring();
+    resetErrorHistory();
+    setError("");
+    setOutput("");
+    setSnippetCopied(false);
+
+    clearTrace();
+
+    latestCodeRef.current = scenario.starterCode;
+    setCode(scenario.starterCode);
+    setScenarioId(scenario.id);
+    markActivity();
+
+    logEvent("scenario_started", { scenario: scenario.id });
+  }
+
+  async function copyAISnippet(snippet: string) {
+    try {
+      await navigator.clipboard.writeText(snippet);
+      setSnippetCopied(true);
+    } catch {
+      setError(
+        "Copy failed. Select the code and copy it manually."
+      );
+    }
+  }
+
+  // ==================================================
+  // Pause-gated offers
+  // ==================================================
+
+  const [debugOfferVisible, setDebugOfferVisible] =
+    useState(false);
+
+  const [insertionOfferVisible, setInsertionOfferVisible] =
+    useState(false);
+
+  const debugWaiting =
+    pendingDebug !== null &&
+    !debugDeferred &&
+    !debugOfferVisible;
+
+  const insertionWaiting =
+    pendingInsertion !== null &&
+    !insertionDeferred &&
+    !insertionOfferVisible;
+
+  const isAtPause =
+    now - lastActivityAt >= PAUSE_BEFORE_OFFER_MS;
+
+  useEffect(() => {
+    if (!debugWaiting && !insertionWaiting) {
+      return;
+    }
+
+    const timer = setInterval(
+      () => setNow(Date.now()),
+      250
+    );
+
+    return () => clearInterval(timer);
+  }, [debugWaiting, insertionWaiting]);
+
+  function revealOffer(
+    kind: "debug" | "insertion",
+    trigger: "pause" | "show-now"
+  ) {
+    offerShownAtRef.current[kind] = Date.now();
+
+    if (kind === "debug") {
+      setDebugOfferVisible(true);
+    } else {
+      setInsertionOfferVisible(true);
+    }
+
+    logEvent(`${kind}_offer_shown`, { trigger });
+  }
+
+  const debugConcept = pendingDebug
+    ? conceptForError(pendingDebug.errorType)
+    : null;
+
+  const debugMuted = Boolean(
+    debugConcept && learnerModel[debugConcept.id]?.quiet
+  );
+
+  const insertionMuted = Boolean(
+    learnerModel[PASTE_CONCEPT.id]?.quiet
+  );
+
+  useEffect(() => {
+    // Muted concepts never pop up on their own; the
+    // folded notice stays until the student opens it.
+    if (debugWaiting && isAtPause && !debugMuted) {
+      revealOffer("debug", "pause");
+    }
+
+    if (insertionWaiting && isAtPause && !insertionMuted) {
+      revealOffer("insertion", "pause");
+    }
+    // revealOffer only touches refs and setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    debugWaiting,
+    insertionWaiting,
+    isAtPause,
+    debugMuted,
+    insertionMuted,
+  ]);
+
+  useEffect(() => {
+    if (!pendingDebug) {
+      setDebugOfferVisible(false);
+    }
+  }, [pendingDebug]);
+
+  useEffect(() => {
+    if (!pendingInsertion) {
+      setInsertionOfferVisible(false);
+    }
+  }, [pendingInsertion]);
+
+  const activeScenario =
+    SCENARIOS.find((item) => item.id === scenarioId) ??
+    SCENARIOS[0];
 
   // ==================================================
   // Derived UI state
@@ -1116,6 +1794,60 @@ function App() {
             </div>
           </div>
 
+          <div className="scenario-bar">
+            <label htmlFor="scenario-select">
+              Scenario
+            </label>
+
+            <select
+              id="scenario-select"
+              value={scenarioId}
+              onChange={(event) =>
+                switchScenario(event.target.value)
+              }
+            >
+              {SCENARIOS.map((scenario) => (
+                <option
+                  key={scenario.id}
+                  value={scenario.id}
+                >
+                  {scenario.label}
+                </option>
+              ))}
+            </select>
+
+            <p className="scenario-goal">
+              {activeScenario.goal}
+            </p>
+          </div>
+
+          {activeScenario.aiSnippet && (
+            <div className="ai-snippet">
+              <div className="ai-snippet-header">
+                <span className="ai-snippet-badge">
+                  AI assistant
+                </span>
+
+                <span>
+                  "Here's code that sums the even numbers:"
+                </span>
+
+                <button
+                  className="ai-snippet-copy"
+                  onClick={() =>
+                    copyAISnippet(
+                      activeScenario.aiSnippet ?? ""
+                    )
+                  }
+                >
+                  {snippetCopied ? "Copied ✓" : "Copy code"}
+                </button>
+              </div>
+
+              <pre>{activeScenario.aiSnippet}</pre>
+            </div>
+          )}
+
           <div className="editor-container">
 
             <div className="editor-tabs">
@@ -1139,6 +1871,7 @@ function App() {
 
                 latestCodeRef.current = nextCode;
                 setCode(nextCode);
+                markActivity();
               }}
               options={{
                 minimap: { enabled: false },
@@ -1289,7 +2022,42 @@ function App() {
 
           {/* Pending debugging assistance */}
 
-          {pendingDebug && !debugDeferred && (
+          {debugWaiting && (
+            <div
+              className="offer-waiting"
+              role="status"
+            >
+              <span className="offer-waiting-dot" />
+
+              {debugMuted && debugConcept ? (
+                <p>
+                  Hint available for{" "}
+                  <strong>{debugConcept.label}</strong>.
+                  Muted because you skipped this help
+                  before; it won't pop up on its own.
+                </p>
+              ) : (
+                <p>
+                  A debugging hint is ready. It will
+                  appear when you pause, so it won't
+                  interrupt your current edit.
+                </p>
+              )}
+
+              <button
+                className="later-button"
+                onClick={() =>
+                  revealOffer("debug", "show-now")
+                }
+              >
+                Show now
+              </button>
+            </div>
+          )}
+
+          {pendingDebug &&
+            !debugDeferred &&
+            debugOfferVisible && (
             <div className="debug-offer">
 
               <h4>Debugging Hint Available</h4>
@@ -1430,6 +2198,36 @@ function App() {
                 </p>
               )}
 
+              {/* Real execution trace */}
+
+              <div className="trace-entry">
+                {trace?.source === "debug" ? (
+                  <TracePanel
+                    trace={trace.result}
+                    code={trace.code}
+                    onFocusLine={focusTraceLine}
+                    onJumpToProblem={() =>
+                      logEvent("trace_jump", { source: "debug" })
+                    }
+                  />
+                ) : (
+                  <button
+                    className="trace-launch"
+                    onClick={() =>
+                      requestTrace(
+                        "debug",
+                        tutoringCodeRef.current
+                      )
+                    }
+                    disabled={isTracing}
+                  >
+                    {isTracing
+                      ? "Running your code step by step..."
+                      : "▶ Watch your code run, step by step"}
+                  </button>
+                )}
+              </div>
+
               {/* Expandable worked example */}
 
               {analysis.workedExample && (
@@ -1569,8 +2367,40 @@ function App() {
 
           {/* Pending insertion assistance */}
 
+          {insertionWaiting && (
+            <div
+              className="offer-waiting"
+              role="status"
+            >
+              <span className="offer-waiting-dot" />
+
+              {insertionMuted ? (
+                <p>
+                  Understanding check available. Muted
+                  because you skipped these before; it
+                  won't pop up on its own.
+                </p>
+              ) : (
+                <p>
+                  An understanding check is ready. It
+                  will appear when you pause.
+                </p>
+              )}
+
+              <button
+                className="later-button"
+                onClick={() =>
+                  revealOffer("insertion", "show-now")
+                }
+              >
+                Show now
+              </button>
+            </div>
+          )}
+
           {pendingInsertion &&
-            !insertionDeferred && (
+            !insertionDeferred &&
+            insertionOfferVisible && (
               <div className="insertion-offer">
 
                 <h4>
@@ -1602,7 +2432,9 @@ function App() {
 
                   <p>
                     The editor detected at least{" "}
-                    {MIN_INSERTED_LINES} nonempty
+                    {pasteLinesFor(
+                      learnerModel[PASTE_CONCEPT.id]
+                    )}{" "}nonempty
                     lines pasted at once.
                   </p>
 
@@ -1791,6 +2623,29 @@ function App() {
 
                     <p>{currentQuestion}</p>
                   </div>
+
+                  {trace?.source === "check" ? (
+                    <TracePanel
+                      trace={trace.result}
+                      code={trace.code}
+                      onFocusLine={focusTraceLine}
+                    />
+                  ) : (
+                    <button
+                      className="trace-launch subtle"
+                      onClick={() =>
+                        requestTrace(
+                          "check",
+                          tutoringCodeRef.current
+                        )
+                      }
+                      disabled={isTracing}
+                    >
+                      {isTracing
+                        ? "Running the code step by step..."
+                        : "Not sure? Trace the code step by step"}
+                    </button>
+                  )}
 
                   <label
                     htmlFor="student-answer"
@@ -2005,6 +2860,34 @@ function App() {
             </div>
           )}
 
+          {/* Open learner model */}
+
+          <LearnerPanel
+            model={learnerModel}
+            onIKnowThis={(id) => {
+              const concept = learnerModel[id];
+
+              if (concept) {
+                recordEvidence(concept, "self-report");
+              }
+            }}
+            onUnmute={(id) => {
+              updateLearnerModel(
+                setQuiet(learnerModelRef.current, id, false)
+              );
+              logEvent("learner_unmute", { concept: id });
+            }}
+            onForget={(id) =>
+              updateLearnerModel(
+                forgetConcept(learnerModelRef.current, id)
+              )
+            }
+            onReset={() => {
+              updateLearnerModel({});
+              logEvent("learner_reset");
+            }}
+          />
+
           {/* Error messages */}
 
           {error && (
@@ -2037,6 +2920,15 @@ function App() {
           AI feedback may be inaccurate.
           You remain in control of your code.
         </span>
+
+        <button
+          className="session-log-button"
+          onClick={exportSessionLog}
+          disabled={sessionLog.length === 0}
+          title="Download an anonymous log of offers and Accept/Skip/Later choices (no code is included)."
+        >
+          Export session log ({sessionLog.length})
+        </button>
       </footer>
 
     </div>
