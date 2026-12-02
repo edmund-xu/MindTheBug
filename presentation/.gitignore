@@ -1,0 +1,11 @@
+node_modules/
+qa/
+__pycache__/
+# Raw capture and intermediate renders (regenerate with the scripts)
+video/out/frames_*/
+video/out/secs/
+video/out/tz/
+video/out/*_2560.mp4
+video/out/teaser_part_*.mp4
+video/out/teaser_list.txt
+video/out/*.png
